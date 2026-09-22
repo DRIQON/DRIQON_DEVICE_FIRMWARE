@@ -111,7 +111,9 @@
 
 #include <time.h>
 
-#include "certificate.h"
+#include "production_certificate.h"
+
+//#include "certificate.h"
 
 // ============================================================
 // MQTT BROKER CA CERTIFICATE
@@ -259,8 +261,10 @@ bool ledState = LOW;
 // ============================================================
 
 const unsigned long WIFI_RECONNECT_INTERVAL = 10000;
+const unsigned long WIFI_RECOVERY_AP_TIMEOUT = 120000;
 
 unsigned long lastWiFiReconnectAttempt = 0;
+unsigned long wifiRecoveryStart = 0;
 
 bool provisioningAPStarted = false;
 
@@ -383,6 +387,7 @@ void reconnectMQTT();
 void startProvisioningAP();
 void reset_wifi_credential();
 void scannedWiFi();
+void updateWiFiCredentials();
 void saveRelayState();
 void applyRelayState();
 void publishRelayState();
@@ -891,6 +896,83 @@ void reset_wifi_credential()
     delay(500);
 
     ESP.restart();
+}
+
+
+void updateWiFiCredentials()
+{
+    Serial.println();
+    Serial.println("=========== WIFI UPDATE REQUEST ===========");
+
+    String body = server.arg("plain");
+    JsonDocument doc;
+    DeserializationError error = deserializeJson(doc, body);
+
+    if (error)
+    {
+        Serial.print("WiFi update JSON parse failed: ");
+        Serial.println(error.c_str());
+        server.send(400, "application/json", "{\"success\":false,\"message\":\"Invalid JSON\"}");
+        return;
+    }
+
+    String ssid = doc["ssid"] | "";
+    String password = doc["password"] | "";
+
+    Serial.println("WiFi update JSON parsed successfully");
+    Serial.print("New SSID: ");
+    Serial.println(ssid);
+    Serial.println("New WiFi password: PRESENT");
+
+    if (ssid.length() == 0)
+    {
+        server.send(400, "application/json", "{\"success\":false,\"message\":\"ssid is required\"}");
+        return;
+    }
+
+    preferences.begin("wifi", false);
+    preferences.putString("ssid", ssid);
+    preferences.putString("pass", password);
+    preferences.end();
+
+    Serial.println("New WiFi credentials saved");
+    Serial.println("Existing MQTT credentials were NOT changed");
+
+    String response = "{\"success\":true,\"message\":\"WiFi credentials updated\",\"device_id\":\"" + deviceID + "\"}";
+    server.send(200, "application/json", response);
+
+    WiFi.softAPdisconnect(true);
+    provisioningAPStarted = false;
+    WiFi.mode(WIFI_STA);
+    WiFi.disconnect();
+    delay(100);
+    WiFi.begin(ssid.c_str(), password.c_str());
+
+    Serial.println("Attempting connection using new WiFi credentials...");
+
+    unsigned long start = millis();
+    while (WiFi.status() != WL_CONNECTED && millis() - start < 20000)
+    {
+        handleButton();
+        updateBlueLED();
+        delay(10);
+    }
+
+    if (WiFi.status() == WL_CONNECTED)
+    {
+        wifiRecoveryStart = millis();
+        timeSynced = false;
+        mqttConnectFailures = 0;
+        mqttCredentialWarningCount = 0;
+        Serial.println("NEW WIFI CONNECTED");
+        Serial.println("Existing MQTT credentials retained");
+        return;
+    }
+
+    Serial.println("New WiFi connection failed");
+    Serial.println("Restarting into WiFi recovery AP...");
+    WiFi.disconnect();
+    startProvisioningAP();
 }
 
 
@@ -1607,6 +1689,8 @@ void configureWiFi()
 
     if (WiFi.status() == WL_CONNECTED)
     {
+        wifiRecoveryStart = millis();
+
         Serial.println();
         Serial.println("WiFi Connected");
         Serial.print("IP Address: ");
@@ -1777,6 +1861,7 @@ void setup()
     server.on("/scan", HTTP_GET, scannedWiFi);
     server.on("/device-info", HTTP_GET, handleDeviceInfo);
     server.on("/configure", HTTP_POST, configureWiFi);
+    server.on("/update-wifi", HTTP_POST, updateWiFiCredentials);
 
     // Do not let an unknown local API path hide the real provisioning issue.
     server.onNotFound([]()
@@ -1821,6 +1906,8 @@ void setup()
 
     else
     {
+        wifiRecoveryStart = millis();
+
         Serial.println();
         Serial.println("Saved WiFi found");
         Serial.print("SSID: ");
@@ -1914,12 +2001,38 @@ void loop()
     server.handleClient();
 
     // ==========================================================
-    // WIFI RECONNECT
+    // WIFI RECONNECT / WIFI RECOVERY AP
     // ==========================================================
 
-    if (WiFi.status() != WL_CONNECTED)
+    if (WiFi.status() == WL_CONNECTED)
     {
-        reconnectWiFi();
+        wifiRecoveryStart = millis();
+    }
+    else if (!provisioningAPStarted)
+    {
+        if (wifiRecoveryStart == 0)
+            wifiRecoveryStart = millis();
+
+        bool mqttCredentialsExist =
+            mqttUsername.length() > 0 &&
+            mqttPassword.length() > 0;
+
+        if (mqttCredentialsExist &&
+            millis() - wifiRecoveryStart >= WIFI_RECOVERY_AP_TIMEOUT)
+        {
+            Serial.println();
+            Serial.println("================================");
+            Serial.println("WIFI RECOVERY AP STARTING");
+            Serial.println("Saved WiFi unavailable.");
+            Serial.println("MQTT credentials exist.");
+            Serial.println("Waiting for app to update WiFi.");
+            Serial.println("================================");
+            startProvisioningAP();
+        }
+        else
+        {
+            reconnectWiFi();
+        }
     }
 
     // ==========================================================
