@@ -110,6 +110,7 @@
 #include <PubSubClient.h>
 
 #include <time.h>
+#include <Ticker.h>
 
 #include "production_certificate.h"
 
@@ -239,11 +240,22 @@ bool Preferences::fsMounted = false;
 const unsigned long BUTTON_RESET_TIME = 5000;
 const unsigned long BUTTON_DEBOUNCE_TIME = 50;
 
-unsigned long buttonPressStart = 0;
-unsigned long lastButtonChange = 0;
+// The physical button is interrupt-driven so it does not depend on
+// loop() being available during HTTP/MQTT/OTA operations.
+volatile bool buttonPressedISR = false;
+volatile bool buttonRelayEvent = false;
+volatile bool buttonLongPressDetected = false;
+volatile uint32_t buttonPressStartISR = 0;
+volatile uint32_t lastButtonInterruptMicros = 0;
 
-bool buttonWasPressed = false;
-bool resetTriggered = false;
+Ticker buttonWatchdogTicker;
+
+// RTC marker used to remember an emergency factory reset before
+// ESP.restart(). Offset 32 is outside the first 32 RTC blocks used
+// by the ESP8266 OTA bootloader.
+const uint32_t EMERGENCY_RESET_MAGIC = 0x44525152UL;
+const uint32_t EMERGENCY_RESET_RTC_OFFSET = 32;
+uint32_t emergencyResetRTCValue = 0;
 
 
 // ============================================================
@@ -365,7 +377,7 @@ String statusTopic;
 // RELAY STATE
 // ============================================================
 
-bool relayState = false;
+volatile bool relayState = false;
 
 
 // ============================================================
@@ -381,6 +393,10 @@ bool otaInProgress = false;
 
 void callback(char* topic, byte* payload, unsigned int length);
 void handleButton();
+void serviceButtonActions();
+void buttonISR();
+void buttonWatchdog();
+void handleEmergencyResetAfterBoot();
 void updateBlueLED();
 void reconnectWiFi();
 void reconnectMQTT();
@@ -664,34 +680,28 @@ bool bootstrapMQTTCredential()
 
 bool syncTime()
 {
-    Serial.println("Syncing time via NTP...");
+    // Non-blocking NTP synchronization.
+    // The previous implementation waited in a while() loop for up to
+    // 10 seconds, preventing loop() from servicing the button.
+    static bool ntpStarted = false;
 
-    // UTC, no DST offset — only used for cert date validation.
-    configTime(0, 0, "pool.ntp.org", "time.nist.gov");
+    if (!ntpStarted)
+    {
+        Serial.println("Starting NTP time sync...");
+        configTime(0, 0, "pool.ntp.org", "time.nist.gov");
+        ntpStarted = true;
+    }
 
     time_t now = time(nullptr);
-    int retries = 0;
-
-    // Wait until the clock is past a sane epoch (year ~2020+),
-    // rather than waiting for an exact NTP lock.
-    while (now < 1600000000 && retries < 40)
-    {
-        delay(250);
-        now = time(nullptr);
-        retries++;
-    }
 
     if (now < 1600000000)
     {
-        Serial.println("NTP sync did not complete in time; TLS connect may fail");
         return false;
     }
 
-    Serial.print("✅ Time synced: ");
+    Serial.print("Time synced: ");
     Serial.println(now);
 
-    // Tell BearSSL what "now" is so it can validate the broker
-    // cert's notBefore/notAfter window during the TLS handshake.
     wifiClient.setX509Time(now);
     return true;
 }
@@ -724,11 +734,139 @@ void publishRelayState()
 }
 
 
+// Used by normal application code only.
+// The physical button never calls this from its ISR.
 void toggleRelay()
 {
     relayState = !relayState;
 
     applyRelayState();
+    saveRelayState();
+    publishRelayState();
+
+    Serial.print("Relay toggled to ");
+    Serial.println(relayState ? "ON" : "OFF");
+}
+
+
+// ============================================================
+// EMERGENCY PHYSICAL BUTTON PATH
+// ============================================================
+//
+// The old button implementation lived entirely in loop(). A
+// blocking HTTP/MQTT/OTA operation could therefore make the button
+// appear dead.
+//
+// New behavior:
+//   - GPIO ISR detects press/release immediately.
+//   - Short press toggles the physical relay immediately.
+//   - A 100 ms asynchronous timer watches for the 5-second hold.
+//   - The timer stores an RTC marker and restarts the ESP.
+//   - On the next boot, setup() clears the credentials safely.
+//
+// No filesystem, MQTT, String, Serial, delay or blocking operation
+// is performed by buttonISR().
+// ============================================================
+
+void IRAM_ATTR buttonISR()
+{
+    uint32_t nowMicros = micros();
+
+    // Simple hardware debounce.
+    if ((uint32_t)(nowMicros - lastButtonInterruptMicros) <
+        (BUTTON_DEBOUNCE_TIME * 1000UL))
+    {
+        return;
+    }
+
+    lastButtonInterruptMicros = nowMicros;
+
+    bool pressed = (digitalRead(button) == LOW);
+
+    if (pressed)
+    {
+        buttonPressedISR = true;
+        buttonLongPressDetected = false;
+        buttonPressStartISR = millis();
+        return;
+    }
+
+    // Release.
+    if (!buttonPressedISR)
+    {
+        return;
+    }
+
+    buttonPressedISR = false;
+
+    uint32_t pressDuration = millis() - buttonPressStartISR;
+
+    if (pressDuration < BUTTON_RESET_TIME &&
+        !buttonLongPressDetected)
+    {
+        // SHORT PRESS:
+        // Change the actual relay immediately, even if loop() is
+        // blocked inside HTTP/MQTT/OTA.
+        relayState = !relayState;
+        digitalWrite(relay, relayState ? HIGH : LOW);
+
+        // Persist/publish later from loop().
+        buttonRelayEvent = true;
+    }
+}
+
+
+void buttonWatchdog()
+{
+    // Runs independently of loop().
+    if (!buttonPressedISR || buttonLongPressDetected)
+    {
+        return;
+    }
+
+    uint32_t heldFor = millis() - buttonPressStartISR;
+
+    if (heldFor >= BUTTON_RESET_TIME)
+    {
+        buttonLongPressDetected = true;
+
+        // Remember the reset request before rebooting. RTC user
+        // memory survives ESP.restart().
+        emergencyResetRTCValue = EMERGENCY_RESET_MAGIC;
+
+        ESP.rtcUserMemoryWrite(
+            EMERGENCY_RESET_RTC_OFFSET,
+            &emergencyResetRTCValue,
+            sizeof(emergencyResetRTCValue));
+
+        // Do not wait for loop(). This is what makes a 5-second
+        // reset work during a blocked network/OTA operation.
+        ESP.restart();
+    }
+}
+
+
+void serviceButtonActions()
+{
+    bool relayEvent = false;
+
+    noInterrupts();
+
+    if (buttonRelayEvent)
+    {
+        buttonRelayEvent = false;
+        relayEvent = true;
+    }
+
+    interrupts();
+
+    if (!relayEvent)
+    {
+        return;
+    }
+
+    // Relay was already changed in the ISR. These operations are
+    // safe here because we are back in normal application context.
     saveRelayState();
     publishRelayState();
 
@@ -739,59 +877,84 @@ void toggleRelay()
 
 void handleButton()
 {
-    // Raw pin reading, used ONLY to detect edges and restart the
-    // debounce timer. Kept separate from buttonWasPressed (the
-    // debounced/accepted state) — mixing the two was the bug that
-    // made buttonPressStart never get set correctly.
-    static bool lastRawReading = false;
-
-    // INPUT_PULLUP: pressed = LOW
-    bool reading = (digitalRead(button) == LOW);
-
-    if (reading != lastRawReading)
-    {
-        lastButtonChange = millis();
-        lastRawReading = reading;
-    }
-
-    // Only accept the raw reading as "real" once it's been stable
-    // for BUTTON_DEBOUNCE_TIME.
-    if ((millis() - lastButtonChange) > BUTTON_DEBOUNCE_TIME)
-    {
-        // Debounced state actually changed
-        if (reading != buttonWasPressed)
-        {
-            buttonWasPressed = reading;
-
-            if (buttonWasPressed)
-            {
-                // Debounced press just started
-                buttonPressStart = millis();
-                resetTriggered = false;
-            }
-            else
-            {
-                // Debounced release — short press toggles relay
-                unsigned long pressDuration = millis() - buttonPressStart;
-
-                if (!resetTriggered && pressDuration < BUTTON_RESET_TIME)
-                {
-                    toggleRelay();
-                }
-            }
-        }
-
-        // Still held — check for long-press reset
-        if (buttonWasPressed && !resetTriggered)
-        {
-            if ((millis() - buttonPressStart) >= BUTTON_RESET_TIME)
-            {
-                resetTriggered = true;
-                reset_wifi_credential();
-            }
-        }
-    }
+    // Compatibility wrapper. Physical button detection is now
+    // handled by the interrupt above.
+    serviceButtonActions();
 }
+
+
+// ============================================================
+// EMERGENCY RESET RECOVERY
+// ============================================================
+
+void handleEmergencyResetAfterBoot()
+{
+    uint32_t marker = 0;
+
+    if (!ESP.rtcUserMemoryRead(
+            EMERGENCY_RESET_RTC_OFFSET,
+            &marker,
+            sizeof(marker)))
+    {
+        return;
+    }
+
+    if (marker != EMERGENCY_RESET_MAGIC)
+    {
+        return;
+    }
+
+    Serial.println();
+    Serial.println("================================");
+    Serial.println("EMERGENCY BUTTON RESET DETECTED");
+    Serial.println("Clearing WiFi/MQTT credentials...");
+    Serial.println("================================");
+
+    // Clear marker first so a subsequent reboot does not repeat the
+    // factory-reset cleanup.
+    uint32_t clearMarker = 0;
+
+    ESP.rtcUserMemoryWrite(
+        EMERGENCY_RESET_RTC_OFFSET,
+        &clearMarker,
+        sizeof(clearMarker));
+
+    preferences.begin("wifi", false);
+
+    preferences.remove("ssid");
+    preferences.remove("pass");
+    preferences.remove("ownerUid");
+    preferences.remove("mqttUsername");
+    preferences.remove("mqttPassword");
+    preferences.remove("mqttHost");
+    preferences.remove("mqttPort");
+    preferences.remove("cmdTopic");
+    preferences.remove("stateTopic");
+    preferences.remove("statusTopic");
+    preferences.remove("provisioningClaim");
+
+    preferences.end();
+
+    mqttUsername = "";
+    mqttPassword = "";
+    mqttHost = "";
+    mqttPort = 8883;
+    cmdTopic = "";
+    stateTopic = "";
+    statusTopic = "";
+    provisioningClaim = "";
+
+    relayState = false;
+    applyRelayState();
+
+    digitalWrite(buzzer, HIGH);
+    delay(150);
+    digitalWrite(buzzer, LOW);
+
+    Serial.println("Emergency reset complete.");
+    Serial.println("Device will enter provisioning mode.");
+}
+
 
 
 void updateBlueLED()
@@ -1768,6 +1931,12 @@ void setup()
     digitalWrite(Blue_led, LOW);
     digitalWrite(red_led, LOW);
 
+    // Physical button is independent of loop().
+    attachInterrupt(digitalPinToInterrupt(button), buttonISR, CHANGE);
+
+    // 5-second reset detection continues even if loop() is blocked.
+    buttonWatchdogTicker.attach_ms(100, buttonWatchdog);
+
     // ==========================================================
     // DEVICE ID
     // ==========================================================
@@ -1788,6 +1957,14 @@ void setup()
     Serial.print("Hardware: ");
     Serial.println(HARDWARE_VERSION);
     Serial.println("==============================");
+
+    // ==========================================================
+    // HANDLE EMERGENCY BUTTON RESET
+    // ==========================================================
+
+    // Preferences::begin() mounts LittleFS on ESP8266, so process
+    // the emergency reset before reading the normal credentials.
+    handleEmergencyResetAfterBoot();
 
     // ==========================================================
     // LOAD PREFERENCES
