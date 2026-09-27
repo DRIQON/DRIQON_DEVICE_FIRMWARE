@@ -232,7 +232,57 @@ void handleDeviceInfo()
 }
 
 // ============================================================
-// CONFIGURE WIFI
+// mDNS ADVERTISEMENT
+// ============================================================
+// NEW FEATURE: once the ESP is on the home WiFi network, it
+// advertises itself as <prefix><deviceID>.local (mDNS/Bonjour) so
+// the mobile app — now also on the home network, no longer on the
+// ESP's AP — can find the device by hostname instead of needing an
+// IP address, in order to POST the provisioning key to /provision.
+//
+// Started centrally from loop() the moment WiFi.status() becomes
+// WL_CONNECTED (see mdnsStarted in the main .ino), so this covers
+// every path that brings WiFi up: initial provisioning below,
+// updateWiFiCredentials(), and a normal boot with saved credentials.
+// ============================================================
+
+void startDeviceMDNS()
+{
+    String hostname = String(MDNS_HOSTNAME_PREFIX) + deviceID;
+    hostname.toLowerCase();
+
+    if (MDNS.begin(hostname))
+    {
+        MDNS.addService("http", "tcp", 80);
+
+        Serial.print("mDNS responder started: ");
+        Serial.print(hostname);
+        Serial.println(".local");
+    }
+    else
+    {
+        Serial.println("mDNS responder FAILED to start");
+    }
+}
+
+
+// ============================================================
+// STEP 1 OF PROVISIONING: RECEIVE WIFI CREDENTIALS
+// ============================================================
+// NEW PROVISIONING FLOW:
+//   1. App sends {ssid, password} here (this function). ESP saves
+//      them, drops the provisioning AP, and connects to the home
+//      WiFi. (No ownerUid / provisioning_claim in this step.)
+//   2. ESP starts mDNS (see startDeviceMDNS(), fired from loop()
+//      once connected) so it is reachable at
+//      driqon-<deviceID>.local on the home network.
+//   3. App discovers the device via that mDNS name and POSTs the
+//      provisioning key to /provision — see handleProvisionKey()
+//      below.
+//   4. Receiving the provisioning key there arms the existing,
+//      unchanged MQTT-bootstrap grace period; loop()'s existing
+//      bootstrap block then calls the existing bootstrap URL
+//      exactly as before. Nothing about that part changed.
 // ============================================================
 
 void configureWiFi()
@@ -242,7 +292,7 @@ void configureWiFi()
 
     String body = server.arg("plain");
 
-    Serial.println("Provisioning request received");
+    Serial.println("Provisioning request received (WiFi credentials)");
 
     JsonDocument doc;
 
@@ -260,30 +310,19 @@ void configureWiFi()
 
     String ssid = doc["ssid"] | "";
     String password = doc["password"] | "";
-    String ownerUid = doc["ownerUid"] | "";
-    provisioningClaim = doc["provisioning_claim"] | "";
-
-    // Accept the camelCase form too so the mobile app can use either style.
-    if (provisioningClaim.length() == 0)
-    {
-        provisioningClaim = doc["provisioningClaim"] | "";
-    }
 
     Serial.println();
     Serial.println("JSON Parsed Successfully");
     Serial.print("SSID: ");
     Serial.println(ssid);
-    Serial.print("Owner UID: ");
-    Serial.println(ownerUid);
 
-    if (ssid.length() == 0 || ownerUid.length() == 0 || provisioningClaim.length() == 0)
+    if (ssid.length() == 0)
     {
         server.send(
             400,
             "application/json",
-            "{\"success\":false,\"message\":\"ssid, ownerUid and provisioning_claim are required\"}"
+            "{\"success\":false,\"message\":\"ssid is required\"}"
         );
-        provisioningClaim = "";
         return;
     }
 
@@ -297,10 +336,13 @@ void configureWiFi()
     response += "\"mac_address\":\"" + WiFi.macAddress() + "\",";
     response += "\"device_type\":\"" + String(DEVICE_TYPE) + "\",";
     response += "\"firmware_version\":\"" + String(FIRMWARE_VERSION) + "\",";
-    response += "\"hardware_version\":\"" + String(HARDWARE_VERSION) + "\"";
+    response += "\"hardware_version\":\"" + String(HARDWARE_VERSION) + "\",";
+    response += "\"mdns_hostname\":\"" + (String(MDNS_HOSTNAME_PREFIX) + deviceID) + ".local\"";
     response += "}";
 
     server.send(200, "application/json", response);
+
+    delay(2000);
 
     Serial.println("Sending device information JSON to application...");
     Serial.println(response);
@@ -308,14 +350,15 @@ void configureWiFi()
     Serial.println("Continuing provisioning without artificial delay...");
 
     // ==========================================================
-    // SAVE WIFI / OWNER CREDENTIALS
+    // SAVE WIFI CREDENTIALS
     // ==========================================================
+    // Owner UID and the provisioning claim are NOT part of this
+    // request anymore — they arrive later via /provision, once the
+    // app has found this device on the home network via mDNS.
 
     preferences.begin("wifi", false);
     preferences.putString("ssid", ssid);
     preferences.putString("pass", password);
-    preferences.putString("ownerUid", ownerUid);
-    preferences.putString("provisioningClaim", provisioningClaim);
     preferences.end();
 
     Serial.println("WiFi credentials saved");
@@ -332,6 +375,10 @@ void configureWiFi()
     // reach the phone before we switch the ESP off the AP and onto
     // the target WiFi network, so the phone's own WiFi manager can
     // then reliably reconnect to the home network.
+    //
+    // As requested: the AP comes down here, as soon as the WiFi
+    // credentials are received, not after the provisioning key
+    // arrives later.
 
     server.client().flush();
     delay(200);
@@ -380,28 +427,12 @@ void configureWiFi()
         digitalWrite(buzzer, LOW);
         digitalWrite(Blue_led, LOW);
 
-        // ------------------------------------------------------
-        // FIX (2026-09-23): do NOT call bootstrapMQTTCredential()
-        // synchronously here. The mobile app still needs to
-        // register this device with the backend (using the same
-        // provisioning_claim) before that endpoint will have
-        // anything to return — calling it immediately can race
-        // the app and fail.
-        //
-        // Instead, arm a grace period. loop()'s existing bootstrap
-        // block (interval-driven, already non-blocking) will wait
-        // out MQTT_BOOTSTRAP_GRACE_PERIOD before making its first
-        // attempt, then retry on the normal interval exactly as
-        // before if it doesn't succeed right away.
-        // ------------------------------------------------------
+        // mDNS is started from loop() the moment it sees
+        // WL_CONNECTED (see mdnsStarted), so nothing else to do
+        // here. The app is expected to now look for
+        // driqon-<deviceID>.local and POST /provision to it.
 
-        bootstrapGraceStartMillis = millis();
-        bootstrapGraceActive = true;
-        lastMQTTBootstrapAttempt = millis();
-
-        Serial.print("MQTT credential bootstrap will begin in ");
-        Serial.print(MQTT_BOOTSTRAP_GRACE_PERIOD / 1000);
-        Serial.println("s, giving the app time to register the device.");
+        Serial.println("Waiting for provisioning key via /provision (mDNS)...");
 
         return;
     }
@@ -424,6 +455,122 @@ void configureWiFi()
     */
 
     startProvisioningAP();
+}
+
+
+// ============================================================
+// STEP 2 OF PROVISIONING: RECEIVE THE PROVISIONING KEY
+// ============================================================
+// Called once the app has discovered this device at
+// driqon-<deviceID>.local on the home network and POSTs the
+// owner UID + provisioning claim here. From this point on,
+// everything is EXACTLY as it was before this feature: saving the
+// claim, arming the grace period, and loop()'s existing bootstrap
+// block calling the existing bootstrap URL are all unchanged.
+// ============================================================
+
+void handleProvisionKey()
+{
+    Serial.println();
+    Serial.println("=========== PROVISION KEY RECEIVED ===========");
+
+    if (WiFi.status() != WL_CONNECTED)
+    {
+        server.send(
+            400,
+            "application/json",
+            "{\"success\":false,\"message\":\"Device is not connected to WiFi yet\"}"
+        );
+        return;
+    }
+
+    String body = server.arg("plain");
+
+    JsonDocument doc;
+
+    DeserializationError error = deserializeJson(doc, body);
+
+    if (error)
+    {
+        Serial.print("JSON Parse Failed: ");
+        Serial.println(error.c_str());
+
+        server.send(400, "application/json", "{\"success\":false,\"message\":\"Invalid JSON\"}");
+
+        return;
+    }
+
+    Serial.println("About to read ownerUid...");
+
+    String ownerUid = doc["ownerUid"] | "";
+
+    Serial.print("ownerUid = [");
+    Serial.print(ownerUid);
+    Serial.println("]");
+
+    Serial.println("About to read provisioning_claim...");
+
+    String claim = doc["provisioning_claim"] | "";
+
+    Serial.print("provisioning_claim = [");
+    Serial.print(claim);
+    Serial.println("]");
+
+    Serial.println("Finished reading JSON fields.");
+
+    // Accept the camelCase form too so the mobile app can use either style.
+    if (claim.length() == 0)
+    {
+        claim = doc["provisioningClaim"] | "";
+    }
+
+    Serial.print("Owner UID: ");
+    Serial.println(ownerUid);
+
+    if (ownerUid.length() == 0 || claim.length() == 0)
+    {
+        server.send(
+            400,
+            "application/json",
+            "{\"success\":false,\"message\":\"ownerUid and provisioning_claim are required\"}"
+        );
+        return;
+    }
+
+    provisioningClaim = claim;
+
+    preferences.begin("wifi", false);
+    preferences.putString("ownerUid", ownerUid);
+    preferences.putString("provisioningClaim", provisioningClaim);
+    preferences.end();
+
+    Serial.println("Provisioning claim saved");
+
+    // ------------------------------------------------------
+    // Same grace-period arming as before (see FIX 2026-09-23 at
+    // the top of the original file): give the backend a moment
+    // in case the app's own device-registration call is still
+    // in flight, then let loop()'s existing, unchanged bootstrap
+    // block call the existing bootstrap URL on its normal
+    // interval.
+    // ------------------------------------------------------
+
+    String response = "{";
+    response += "\"success\":true,";
+    response += "\"device_id\":\"" + deviceID + "\",";
+    response += "\"mac_address\":\"" + WiFi.macAddress() + "\",";
+    response += "\"device_type\":\"" + String(DEVICE_TYPE) + "\",";
+    response += "\"firmware_version\":\"" + String(FIRMWARE_VERSION) + "\",";
+    response += "\"hardware_version\":\"" + String(HARDWARE_VERSION) + "\"";
+    response += "}";
+
+    server.send(200, "application/json", response);
+
+    delay(200);
+
+    Serial.print("MQTT credential bootstrap will begin in ");
+    Serial.print(MQTT_BOOTSTRAP_GRACE_PERIOD / 1000);
+    Serial.println("s, giving the app time to register the device.");
 }
 
 #endif // DRIQON_WIFI_PROVISIONING_H

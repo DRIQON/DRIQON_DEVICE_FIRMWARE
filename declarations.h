@@ -42,6 +42,8 @@ void updateWiFiCredentials();
 void scannedWiFi();
 void handleDeviceInfo();
 void configureWiFi();
+void startDeviceMDNS();
+void handleProvisionKey();
 
 void reconnectMQTT();
 void callback(char* topic, byte* payload, unsigned int length);

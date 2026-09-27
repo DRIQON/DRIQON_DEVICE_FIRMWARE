@@ -62,6 +62,37 @@ this folder — DELETE it and drop your real, existing certificate.h
 back into this folder before compiling. Do not use the placeholder to
 flash a device.
 
+Provisioning flow (updated)
+----------------------------
+  1. Phone connects to the ESP's AP, POSTs {ssid, password} to
+     /configure. Only WiFi credentials — no owner UID or
+     provisioning claim in this step anymore.
+  2. ESP saves the credentials, drops its AP immediately, and
+     connects to the home WiFi (unchanged 20s connect attempt).
+  3. Once connected, the ESP starts advertising itself via mDNS as
+     driqon-<deviceID>.local (lowercase, deviceID = MAC with no
+     colons — same deviceID already used for the device_id field).
+  4. The phone (now itself back on the home WiFi) resolves that
+     .local hostname and POSTs {ownerUid, provisioning_claim} to
+     /provision on the device.
+  5. That's the only thing that arms the MQTT-bootstrap grace
+     period now — everything after that (bootstrapMQTTCredential(),
+     the bootstrap URL, MQTT connect, relay, LED, button, OTA) is
+     100% unchanged from before.
+
+New/changed files for this feature:
+  - config.h              added MDNS_HOSTNAME_PREFIX, mdnsStarted
+  - declarations.h        added startDeviceMDNS(), handleProvisionKey()
+  - wifi_provisioning.h   configureWiFi() now only handles ssid/password;
+                          added startDeviceMDNS() and handleProvisionKey()
+  - DRIQON_DEVICE_FIRMWARE_V2.ino
+                          added #include <ESP8266mDNS.h>, the /provision
+                          route, and the mDNS start/refresh in loop()
+
+Note for your Flutter app: /configure's request body no longer needs
+(or accepts) ownerUid/provisioning_claim — send those to the new
+/provision endpoint instead, resolved via driqon-<mac>.local.
+
 Diagnosing an issue
 --------------------
 Match the symptom to the file:

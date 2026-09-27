@@ -100,6 +100,17 @@ unsigned long wifiRecoveryStart = 0;
 bool provisioningAPStarted = false;
 
 // ============================================================
+// mDNS SETTINGS
+// ============================================================
+// After the ESP joins the home WiFi network, it advertises itself
+// as <MDNS_HOSTNAME_PREFIX><deviceID>.local (e.g. driqon-a1b2c3d4e5f6.local)
+// so the mobile app — now also on the home network — can find it
+// without needing its IP address, to send the provisioning key via
+// POST /provision. See startDeviceMDNS() in wifi_provisioning.h.
+const char* MDNS_HOSTNAME_PREFIX = "driqon-";
+bool mdnsStarted = false;
+
+// ============================================================
 // TIME / NTP SETTINGS
 // ============================================================
 
