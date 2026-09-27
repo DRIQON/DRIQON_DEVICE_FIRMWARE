@@ -112,9 +112,9 @@
 #include <time.h>
 #include <Ticker.h>
 
-#include "production_certificate.h"
+//#include "production_certificate.h"
 
-//#include "certificate.h"
+#include "certificate.h"
 
 // ============================================================
 // MQTT BROKER CA CERTIFICATE
