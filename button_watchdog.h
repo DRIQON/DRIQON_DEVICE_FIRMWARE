@@ -69,6 +69,7 @@ void IRAM_ATTR buttonISR()
     if (pressDuration < BUTTON_RESET_TIME &&
         !buttonLongPressDetected)
     {
+#if !DRIQON_IS_MOTION_SENSOR
         // SHORT PRESS:
         // Change the actual relay immediately, even if loop() is
         // blocked inside HTTP/MQTT/OTA.
@@ -77,6 +78,7 @@ void IRAM_ATTR buttonISR()
 
         // Persist/publish later from loop().
         buttonRelayEvent = true;
+#endif
     }
 }
 
@@ -287,7 +289,7 @@ void clearAllStoredCredentials()
     mqttUsername = "";
     mqttPassword = "";
     mqttHost = "";
-    mqttPort = 8883;
+    mqttPort = DRIQON_MQTT_PORT;
     cmdTopic = "";
     stateTopic = "";
     statusTopic = "";

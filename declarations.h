@@ -26,6 +26,8 @@ void saveRelayState();
 void publishRelayState();
 void toggleRelay();
 void updateBlueLED();
+void publishMotionState();
+void updateMotionSensor();
 
 void buttonISR();
 void buttonWatchdog();

@@ -104,3 +104,21 @@ Match the symptom to the file:
   - Wrong pin / timing value                       -> config.h
   - "not declared in this scope" compile error     -> add the missing prototype
                                                        to declarations.h
+
+PlatformIO upload flavors
+-------------------------
+Use pio-upload.ps1 from PowerShell to build and upload a flavor/device type:
+
+  .\pio-upload.ps1 -Flavor development -DeviceType single_node
+  .\pio-upload.ps1 -Flavor production  -DeviceType single_node
+  .\pio-upload.ps1 -Flavor test        -DeviceType single_node
+
+  .\pio-upload.ps1 -Flavor development -DeviceType motion_sensor
+  .\pio-upload.ps1 -Flavor production  -DeviceType motion_sensor
+  .\pio-upload.ps1 -Flavor test        -DeviceType motion_sensor
+
+The motion_sensor build uses PIR OUT on GPIO4 (D2 on NodeMCU/Wemos),
+publishes "detected" / "clear" on its provisioned MQTT state topic, and
+does not enable relay control. Change motion_sensor_pin in config.h if the
+PIR output is wired to another GPIO. The test flavor requires the actual
+test API URL to be supplied as DRIQON_TEST_API_BASE_URL in its build flags.

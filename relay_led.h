@@ -11,20 +11,25 @@
 
 void applyRelayState()
 {
+#if !DRIQON_IS_MOTION_SENSOR
     digitalWrite(relay, relayState ? HIGH : LOW);
+#endif
 }
 
 
 void saveRelayState()
 {
+#if !DRIQON_IS_MOTION_SENSOR
     preferences.begin("wifi", false);
     preferences.putBool("relay_state", relayState);
     preferences.end();
+#endif
 }
 
 
 void publishRelayState()
 {
+#if !DRIQON_IS_MOTION_SENSOR
     Serial.println("=== publishRelayState() START ===");
 
     Serial.print("MQTT connected: ");
@@ -57,6 +62,7 @@ void publishRelayState()
     }
 
     Serial.println("=== publishRelayState() END ===");
+#endif
 }
 
 
@@ -64,6 +70,7 @@ void publishRelayState()
 // The physical button never calls this from its ISR.
 void toggleRelay()
 {
+#if !DRIQON_IS_MOTION_SENSOR
     relayState = !relayState;
 
     applyRelayState();
@@ -72,6 +79,7 @@ void toggleRelay()
 
     Serial.print("Relay toggled to ");
     Serial.println(relayState ? "ON" : "OFF");
+#endif
 }
 
 
@@ -101,9 +109,75 @@ void updateBlueLED()
     }
     else
     {
+#if DRIQON_IS_MOTION_SENSOR
+        digitalWrite(Blue_led, motionDetected ? HIGH : LOW);
+#else
         // Solid, tied to relay state
         digitalWrite(Blue_led, relayState ? HIGH : LOW);
+#endif
     }
+}
+
+void publishMotionState()
+{
+#if DRIQON_IS_MOTION_SENSOR
+    if (!client.connected() || stateTopic.length() == 0)
+        return;
+
+    const char* state = motionDetected ? "detected" : "clear";
+    bool published = client.publish(stateTopic.c_str(), state, true);
+    Serial.print("Motion state publish (");
+    Serial.print(state);
+    Serial.print("): ");
+    Serial.println(published ? "SUCCESS" : "FAILED");
+#endif
+}
+
+void updateMotionSensor()
+{
+#if DRIQON_IS_MOTION_SENSOR
+    // Sample periodically so brief electrical noise does not create
+    // an MQTT state transition on every loop iteration.
+    if (millis() - lastMotionSampleMillis < 50)
+        return;
+
+    lastMotionSampleMillis = millis();
+    bool currentMotion = digitalRead(motion_sensor_pin) == HIGH;
+
+    if (currentMotion)
+    {
+        motionClearPending = false;
+
+        if (!motionDetected)
+        {
+            motionDetected = true;
+            Serial.println("PIR motion: detected");
+            publishMotionState();
+        }
+        return;
+    }
+
+    if (!motionDetected)
+    {
+        motionClearPending = false;
+        return;
+    }
+
+    if (!motionClearPending)
+    {
+        motionClearPending = true;
+        motionClearStartMillis = millis();
+        return;
+    }
+
+    if (millis() - motionClearStartMillis >= MOTION_CLEAR_DELAY)
+    {
+        motionDetected = false;
+        motionClearPending = false;
+        Serial.println("PIR motion: clear (LOW stable for 30 seconds)");
+        publishMotionState();
+    }
+#endif
 }
 
 #endif // DRIQON_RELAY_LED_H

@@ -209,9 +209,13 @@
 #include <Ticker.h>
 #include <ESP8266mDNS.h>       // NEW: driqon-<deviceID>.local advertisement
 
-//#include "production_certificate.h"
+#include "environment.h"
 
+#if defined(DRIQON_ENV_PRODUCTION)
+#include "production_certificate.h"
+#else
 #include "certificate.h"
+#endif
 
 // ============================================================
 // MQTT BROKER CA CERTIFICATE
@@ -241,6 +245,8 @@
 void setup()
 {
     Serial.begin(115200);
+    Serial.print("Environment: ");
+    Serial.println(DRIQON_ENV_NAME);
 
     // ==========================================================
     // GPIO
@@ -250,14 +256,23 @@ void setup()
     pinMode(buzzer, OUTPUT);
     pinMode(Blue_led, OUTPUT);
     pinMode(red_led, OUTPUT);
+#if !DRIQON_IS_MOTION_SENSOR
     pinMode(relay, OUTPUT);
+#else
+    pinMode(motion_sensor_pin, INPUT);
+    motionDetected = digitalRead(motion_sensor_pin) == HIGH;
+    Serial.print("Initial PIR state: ");
+    Serial.println(motionDetected ? "detected" : "clear");
+#endif
 
     digitalWrite(buzzer, LOW);
     digitalWrite(Blue_led, LOW);
     digitalWrite(red_led, LOW);
 
     // Physical button is independent of loop().
+#if !DRIQON_IS_MOTION_SENSOR
     attachInterrupt(digitalPinToInterrupt(button), buttonISR, CHANGE);
+#endif
 
     // FIX (2026-09-26): this ticker now drives the raw-pin-polling
     // emergency-reset watchdog, which no longer depends on the
@@ -307,7 +322,7 @@ void setup()
     mqttPassword = preferences.getString("mqttPassword", "");
     //mqttPassword = "1234";
     mqttHost = preferences.getString("mqttHost", "");
-    mqttPort = (uint16_t)preferences.getString("mqttPort", "8883").toInt();
+    mqttPort = (uint16_t)preferences.getString("mqttPort", String(DRIQON_MQTT_PORT)).toInt();
 
     provisioningClaim = preferences.getString("provisioningClaim", "");
 
@@ -323,10 +338,11 @@ void setup()
     // RESTORE RELAY
     // ==========================================================
 
+#if !DRIQON_IS_MOTION_SENSOR
     applyRelayState();
-
     Serial.print("Restored relay state: ");
     Serial.println(relayState ? "ON" : "OFF");
+#endif
 
     // ==========================================================
     // MQTT CONFIGURATION
@@ -675,6 +691,10 @@ void loop()
     {
         client.loop();
     }
+
+#if DRIQON_IS_MOTION_SENSOR
+    updateMotionSensor();
+#endif
 
     // ==========================================================
     // BLUE LED

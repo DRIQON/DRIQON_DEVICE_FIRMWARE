@@ -20,6 +20,7 @@
 #define Blue_led    12   // GPIO12 = D6 on NodeMCU/Wemos (was 7)
 #define red_led     13  // GPIO13 = D7 on NodeMCU/Wemos (was 3)
 #define relay       5    // GPIO5  = D1 on NodeMCU/Wemos (was 6)
+#define motion_sensor_pin 4 // GPIO4 = D2 on NodeMCU/Wemos; PIR OUT (motion_sensor only)
 
 // ============================================================
 // BUTTON SETTINGS
@@ -145,11 +146,20 @@ bool bootstrapGraceActive = false;
 unsigned int mqttCredentialWarningCount = 0;
 const unsigned int MQTT_CREDENTIAL_WARNING_LIMIT = 2;
 
+// Motion sensor: wait for a continuous LOW period before publishing clear.
+const unsigned long MOTION_CLEAR_DELAY = 30000;
+
 // ============================================================
 // DEVICE INFORMATION
 // ============================================================
 
+#if defined(DRIQON_DEVICE_MOTION_SENSOR)
+#define DRIQON_IS_MOTION_SENSOR 1
+const char* DEVICE_TYPE = "motion_sensor";
+#else
+#define DRIQON_IS_MOTION_SENSOR 0
 const char* DEVICE_TYPE = "single_node";
+#endif
 
 const char* FIRMWARE_VERSION = "1.0.0";
 

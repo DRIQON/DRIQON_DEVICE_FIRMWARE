@@ -1,6 +1,8 @@
 #ifndef DRIQON_MQTT_H
 #define DRIQON_MQTT_H
 
+#include "environment.h"
+
 // ============================================================
 // mqtt.h — MQTT credential bootstrap, NTP time sync (needed for
 // BearSSL cert validation), non-blocking MQTT reconnect, and
@@ -55,7 +57,7 @@ bool bootstrapMQTTCredential()
 
     HTTPClient http;
 
-    if (!http.begin(secureClient, "https://dev.driqon.in/devices/bootstrap-mqtt"))
+    if (!http.begin(secureClient, DRIQON_API_BASE_URL "/devices/bootstrap-mqtt"))
     {
         Serial.println("http.begin() FAILED");
         return false;
@@ -121,8 +123,8 @@ bool bootstrapMQTTCredential()
     String normalizedReturnedMac = normalizeMacAddress(returnedMac);
     String normalizedLocalMac = normalizeMacAddress(macAddress);
     String returnedOwnerUID = responseDoc["owner_uid"] | "";
-    String returnedHost = responseDoc["mqtt_host"] | "";
-    uint16_t returnedPort = responseDoc["mqtt_port"] | 8883;
+    String returnedHost = responseDoc["mqtt_host"] | DRIQON_MQTT_HOST;
+    uint16_t returnedPort = responseDoc["mqtt_port"] | DRIQON_MQTT_PORT;
     bool returnedTLS = responseDoc["mqtt_tls"] | false;
     String returnedUsername = responseDoc["mqtt_username"] | "";
     String returnedPassword = responseDoc["mqtt_password"] | "";
@@ -495,6 +497,9 @@ void reconnectMQTT()
             statusPublished ? "SUCCESS" : "FAILED"
         );
 
+#if DRIQON_IS_MOTION_SENSOR
+        publishMotionState();
+#else
         // ----------------------------------------------------
         // Publish current relay state
         // ----------------------------------------------------
@@ -511,6 +516,7 @@ void reconnectMQTT()
         Serial.println(
             statePublished ? "SUCCESS" : "FAILED"
         );
+#endif
 
         Serial.print("State topic: ");
         Serial.println(stateTopic);
@@ -661,6 +667,23 @@ void callback(char* topic, byte* payload, unsigned int length)
         }
     }
 
+#if DRIQON_IS_MOTION_SENSOR
+    // Motion devices expose read-only state. ON/OFF commands never
+    // operate a relay; STATUS returns the current PIR state.
+    if (msg == "STATUS")
+    {
+        publishMotionState();
+        if (client.connected())
+            client.publish(statusTopic.c_str(), "ONLINE", true);
+        return;
+    }
+
+    if (msg == "ON" || msg == "OFF")
+    {
+        Serial.println("Ignoring relay command on motion_sensor device");
+        return;
+    }
+#else
     // ==========================================================
     // ON
     // ==========================================================
@@ -722,6 +745,7 @@ void callback(char* topic, byte* payload, unsigned int length)
 
         return;
     }
+#endif
 }
 
 #endif // DRIQON_MQTT_H
