@@ -1,3 +1,6 @@
 .pio/
 .piolibdeps/
 .vscode/.browse_c_cpp.db*
+.env
+.device_secrets.json
+device_secret.generated.h

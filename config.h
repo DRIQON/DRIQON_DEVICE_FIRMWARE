@@ -17,10 +17,24 @@
 // variants; "Generic ESP8266 Module" doesn't define them).
 #define button      0    // GPIO0  = D3 on NodeMCU/Wemos (was 4)
 #define buzzer      14   // GPIO14 = D5 on NodeMCU/Wemos (was 5)
-#define Blue_led    12   // GPIO12 = D6 on NodeMCU/Wemos (was 7)
+#if defined(DRIQON_DEVICE_MOTION_SENSOR)
+#define Blue_led    12   // GPIO12 = D6; GPIO4 is reserved for the motion sensor
+#else
+#define Blue_led    4    // GPIO4 = D2 on NodeMCU/Wemos
+#endif
 #define red_led     13  // GPIO13 = D7 on NodeMCU/Wemos (was 3)
 #define relay       5    // GPIO5  = D1 on NodeMCU/Wemos (was 6)
 #define motion_sensor_pin 4 // GPIO4 = D2 on NodeMCU/Wemos; PIR OUT (motion_sensor only)
+
+// WS2811 addressable strip defaults for pixels_light builds. Override
+// with -DDRIQON_PIXELS_DATA_PIN=<GPIO> and -DDRIQON_PIXELS_COUNT=<count>
+// in the corresponding PlatformIO environment when wiring differs.
+#ifndef DRIQON_PIXELS_DATA_PIN
+#define DRIQON_PIXELS_DATA_PIN 5 // GPIO5 = D1; relay pin is unused in pixels_light builds
+#endif
+#ifndef DRIQON_PIXELS_COUNT
+#define DRIQON_PIXELS_COUNT 30
+#endif
 
 // ============================================================
 // BUTTON SETTINGS
@@ -63,7 +77,7 @@ uint32_t emergencyResetRTCValue = 0;
 // above — see buttonWatchdog().
 unsigned long resetHoldStartMillis = 0;
 bool resetHoldActive = false;
-bool resetTriggered = false;
+volatile bool resetTriggered = false;
 
 // FIX (2026-09-29): the Ticker callback (buttonWatchdog) only sets
 // this flag when the hold threshold is reached. All the actual
@@ -84,6 +98,8 @@ volatile bool resetLedOverrideActive = false;
 // ============================================================
 
 const unsigned long LED_BLINK_INTERVAL = 500;
+const unsigned long LED_FAST_BLINK_INTERVAL = 150;
+const unsigned long LED_SLOW_BLINK_INTERVAL = 1000;
 
 unsigned long previousLedMillis = 0;
 bool ledState = LOW;
@@ -156,8 +172,14 @@ const unsigned long MOTION_CLEAR_DELAY = 30000;
 #if defined(DRIQON_DEVICE_MOTION_SENSOR)
 #define DRIQON_IS_MOTION_SENSOR 1
 const char* DEVICE_TYPE = "motion_sensor";
+#define DRIQON_IS_PIXELS_LIGHT 0
+#elif defined(DRIQON_DEVICE_PIXELS_LIGHT)
+#define DRIQON_IS_MOTION_SENSOR 0
+#define DRIQON_IS_PIXELS_LIGHT 1
+const char* DEVICE_TYPE = "pixels_light";
 #else
 #define DRIQON_IS_MOTION_SENSOR 0
+#define DRIQON_IS_PIXELS_LIGHT 0
 const char* DEVICE_TYPE = "single_node";
 #endif
 

@@ -28,6 +28,10 @@ void toggleRelay();
 void updateBlueLED();
 void publishMotionState();
 void updateMotionSensor();
+void beginPixelsLight();
+void updatePixelsLight();
+void handlePixelsCommand(JsonDocument& doc);
+void publishPixelsState();
 
 void buttonISR();
 void buttonWatchdog();

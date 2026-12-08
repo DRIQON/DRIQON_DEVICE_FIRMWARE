@@ -55,7 +55,7 @@
 
          button    : D3  (GPIO0)   -- was 4
          buzzer    : D5  (GPIO14)  -- was 5
-         Blue_led  : D6  (GPIO12)  -- was 7
+         Blue_led  : D2  (GPIO4) for regular/pixels builds; D6 (GPIO12) for motion_sensor
          red_led   : D7  (GPIO13)  -- was 3
          relay     : D1  (GPIO5)   -- was 6
 
@@ -210,6 +210,13 @@
 #include <ESP8266mDNS.h>       // NEW: driqon-<deviceID>.local advertisement
 
 #include "environment.h"
+#if __has_include("device_secret.generated.h")
+#include "device_secret.generated.h"
+#else
+#define DRIQON_DEVICE_SECRET ""
+#endif
+// Keep the provisioned secret in the firmware image for device-side use.
+static const char DRIQON_DEVICE_SECRET_EMBEDDED[] __attribute__((used)) = DRIQON_DEVICE_SECRET;
 
 #if defined(DRIQON_ENV_PRODUCTION)
 #include "production_certificate.h"
@@ -235,6 +242,7 @@
 #include "button_watchdog.h"
 #include "wifi_provisioning.h"
 #include "mqtt.h"
+#include "pixels_light.h"
 #include "ota_update.h"
 
 
@@ -256,13 +264,17 @@ void setup()
     pinMode(buzzer, OUTPUT);
     pinMode(Blue_led, OUTPUT);
     pinMode(red_led, OUTPUT);
-#if !DRIQON_IS_MOTION_SENSOR
+#if !DRIQON_IS_MOTION_SENSOR && !DRIQON_IS_PIXELS_LIGHT
     pinMode(relay, OUTPUT);
-#else
+#elif DRIQON_IS_MOTION_SENSOR
     pinMode(motion_sensor_pin, INPUT);
     motionDetected = digitalRead(motion_sensor_pin) == HIGH;
     Serial.print("Initial PIR state: ");
     Serial.println(motionDetected ? "detected" : "clear");
+#endif
+
+#if DRIQON_IS_PIXELS_LIGHT
+    beginPixelsLight();
 #endif
 
     digitalWrite(buzzer, LOW);
@@ -338,7 +350,7 @@ void setup()
     // RESTORE RELAY
     // ==========================================================
 
-#if !DRIQON_IS_MOTION_SENSOR
+#if !DRIQON_IS_MOTION_SENSOR && !DRIQON_IS_PIXELS_LIGHT
     applyRelayState();
     Serial.print("Restored relay state: ");
     Serial.println(relayState ? "ON" : "OFF");
@@ -653,13 +665,9 @@ void loop()
     // ==========================================================
 
    if (WiFi.status() == WL_CONNECTED &&
-    provisioningClaim.length() > 0 &&
     (mqttUsername.length() == 0 || mqttPassword.length() == 0))
 {
-    // No post-provisioning grace period.
-    // The device is already connected to Wi-Fi and the provisioning
-    // claim has been received, so MQTT credential bootstrap can begin
-    // immediately.
+    // The per-device firmware secret authenticates the bootstrap request.
 
     unsigned long currentMillis = millis();
 
@@ -694,6 +702,9 @@ void loop()
 
 #if DRIQON_IS_MOTION_SENSOR
     updateMotionSensor();
+#endif
+#if DRIQON_IS_PIXELS_LIGHT
+    updatePixelsLight();
 #endif
 
     // ==========================================================

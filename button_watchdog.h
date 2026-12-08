@@ -174,24 +174,12 @@ void buttonWatchdog()
         return;
     }
 
-    // Re-check the live pin one more time immediately before doing
-    // anything destructive — last line of defense against a single
-    // stale/noisy sample.
-    if (digitalRead(button) != LOW)
-    {
-        resetHoldActive = false;
-        resetHoldStartMillis = 0;
-        resetLedOverrideActive = false;
-        digitalWrite(Blue_led, LOW);
-        return;
-    }
-
     // ------------------------------------------------------
     // THRESHOLD REACHED.
     // ------------------------------------------------------
     // FIX (2026-09-29): this Ticker callback must stay LIGHTWEIGHT.
     // The previous version did the credential wipe (LittleFS/flash
-    // I/O) and then blocked here for up to 15 seconds waiting for
+    // I/O) and then blocked here waiting for
     // you to release the button — all from inside this
     // software-timer callback. On ESP8266, flash writes and long
     // blocking waits are not safe from a Ticker/timer context: the
@@ -202,7 +190,7 @@ void buttonWatchdog()
     // finished, the credentials never actually got cleared.
     //
     // Fix: this callback now does the absolute minimum — flip a
-    // flag and make sure the LED is on — and everything that
+    // flag and start the reset blink — and everything that
     // touches flash or blocks is moved to performEmergencyReset(),
     // which runs from loop() in normal task context, where that is
     // safe.
@@ -212,8 +200,10 @@ void buttonWatchdog()
     buttonLongPressDetected = true;
     buttonPressedISR = false;
 
-    // Already solid ON via the press-override logic above; this
-    // just makes sure of it.
+    // Start the reset signal immediately. updateBlueLED() maintains
+    // the fast blink while credentials are cleared and before reboot.
+    ledState = HIGH;
+    previousLedMillis = millis();
     digitalWrite(Blue_led, HIGH);
 
     emergencyResetRequested = true;
@@ -336,12 +326,12 @@ void performEmergencyReset()
     // flasher instead of running this sketch. Safe to block here:
     // we're in normal loop() context, not a timer callback, and the
     // credentials are already wiped above regardless of how this
-    // wait ends (including the timeout case, for a stuck button).
-    unsigned long releaseWaitStart = millis();
-
-    while (digitalRead(button) == LOW &&
-           (millis() - releaseWaitStart) < 15000)
+    // wait ends. Credentials have already been erased, and the fast
+    // blink continues until GPIO0 is released so the ESP can reboot
+    // into the provisioning AP instead of the UART flash loader.
+    while (digitalRead(button) == LOW)
     {
+        updateBlueLED();
         delay(20);
     }
 

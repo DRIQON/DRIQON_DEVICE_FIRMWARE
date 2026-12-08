@@ -19,9 +19,9 @@ bool bootstrapMQTTCredential()
         return false;
     }
 
-    if (provisioningClaim.length() == 0)
+    if (strlen(DRIQON_DEVICE_SECRET_EMBEDDED) < 32)
     {
-        Serial.println("MQTT bootstrap skipped: provisioning claim missing");
+        Serial.println("MQTT bootstrap skipped: device secret is missing or invalid");
         return false;
     }
 
@@ -57,7 +57,7 @@ bool bootstrapMQTTCredential()
 
     HTTPClient http;
 
-    if (!http.begin(secureClient, DRIQON_API_BASE_URL "/devices/bootstrap-mqtt"))
+    if (!http.begin(secureClient, DRIQON_API_BASE_URL "/esp/bootstrap-mqtt"))
     {
         Serial.println("http.begin() FAILED");
         return false;
@@ -67,9 +67,9 @@ bool bootstrapMQTTCredential()
 
     JsonDocument requestDoc;
 
-    requestDoc["device_id"] = deviceID;
+    requestDoc["device_id"] = macAddress;
     requestDoc["mac_address"] = macAddress;
-    requestDoc["provisioning_claim"] = provisioningClaim;
+    requestDoc["secret"] = DRIQON_DEVICE_SECRET_EMBEDDED;
 
     String requestBody;
     serializeJson(requestDoc, requestBody);
@@ -79,7 +79,7 @@ bool bootstrapMQTTCredential()
     Serial.println(deviceID);
     Serial.print("MAC Address: ");
     Serial.println(macAddress);
-    Serial.println("Provisioning claim: PRESENT");
+    Serial.println("Per-device secret: PRESENT");
 
     int httpCode = http.POST(requestBody);
 
@@ -92,14 +92,12 @@ bool bootstrapMQTTCredential()
     {
         Serial.println("MQTT credential bootstrap failed");
 
-        // 422 normally means the request contract is wrong, or the
-        // device hasn't been registered with the backend yet (the app
-        // may still be mid-registration during the grace period).
-        // Do not throw away the claim because the same claim may still be valid.
+        // 422 normally means the request contract is wrong or the device
+        // has not been registered with the backend yet.
         if (httpCode == 422)
         {
             Serial.println("Bootstrap request rejected (HTTP 422).");
-            Serial.println("Check device_id, MAC address and provisioning_claim.");
+            Serial.println("Check device registration, device ID, MAC address, and device secret.");
         }
 
         http.end();
@@ -120,6 +118,7 @@ bool bootstrapMQTTCredential()
 
     String returnedDeviceID = responseDoc["device_id"] | "";
     String returnedMac = responseDoc["mac_address"] | "";
+    String normalizedReturnedDeviceID = normalizeMacAddress(returnedDeviceID);
     String normalizedReturnedMac = normalizeMacAddress(returnedMac);
     String normalizedLocalMac = normalizeMacAddress(macAddress);
     String returnedOwnerUID = responseDoc["owner_uid"] | "";
@@ -135,7 +134,7 @@ bool bootstrapMQTTCredential()
     String returnedStateTopic = topics["state"] | "";
     String returnedStatusTopic = topics["status"] | "";
 
-    if (returnedDeviceID != deviceID)
+    if (normalizedReturnedDeviceID != normalizedLocalMac)
     {
         Serial.println("MQTT bootstrap rejected: Device ID mismatch");
         http.end();
@@ -145,13 +144,6 @@ bool bootstrapMQTTCredential()
     if (normalizedReturnedMac != normalizedLocalMac)
     {
         Serial.println("MQTT bootstrap rejected: MAC address mismatch");
-        http.end();
-        return false;
-    }
-
-    if (returnedOwnerUID.length() == 0)
-    {
-        Serial.println("MQTT bootstrap rejected: owner UID missing");
         http.end();
         return false;
     }
@@ -205,13 +197,12 @@ bool bootstrapMQTTCredential()
     preferences.putString("mqttPassword", mqttPassword);
     preferences.putString("mqttHost", mqttHost);
     preferences.putString("mqttPort", String(mqttPort));
-    preferences.putString("ownerUid", returnedOwnerUID);
+    if (returnedOwnerUID.length() > 0)
+        preferences.putString("ownerUid", returnedOwnerUID);
     preferences.putString("cmdTopic", cmdTopic);
     preferences.putString("stateTopic", stateTopic);
     preferences.putString("statusTopic", statusTopic);
 
-    // The backend marks the claim as used when credentials are returned.
-    // It must never be reused.
     preferences.remove("provisioningClaim");
 
     preferences.end();
@@ -497,7 +488,9 @@ void reconnectMQTT()
             statusPublished ? "SUCCESS" : "FAILED"
         );
 
-#if DRIQON_IS_MOTION_SENSOR
+#if DRIQON_IS_PIXELS_LIGHT
+        publishPixelsState();
+#elif DRIQON_IS_MOTION_SENSOR
         publishMotionState();
 #else
         // ----------------------------------------------------
@@ -659,6 +652,10 @@ void callback(char* topic, byte* payload, unsigned int length)
 
                 return;
             }
+#if DRIQON_IS_PIXELS_LIGHT
+            handlePixelsCommand(doc);
+            return;
+#endif
         }
         else
         {
@@ -667,7 +664,15 @@ void callback(char* topic, byte* payload, unsigned int length)
         }
     }
 
-#if DRIQON_IS_MOTION_SENSOR
+#if DRIQON_IS_PIXELS_LIGHT
+    if (msg == "STATUS")
+    {
+        publishPixelsState();
+        if (client.connected())
+            client.publish(statusTopic.c_str(), "ONLINE", true);
+        return;
+    }
+#elif DRIQON_IS_MOTION_SENSOR
     // Motion devices expose read-only state. ON/OFF commands never
     // operate a relay; STATUS returns the current PIR state.
     if (msg == "STATUS")

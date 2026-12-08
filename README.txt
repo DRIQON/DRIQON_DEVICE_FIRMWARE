@@ -117,8 +117,31 @@ Use pio-upload.ps1 from PowerShell to build and upload a flavor/device type:
   .\pio-upload.ps1 -Flavor production  -DeviceType motion_sensor
   .\pio-upload.ps1 -Flavor test        -DeviceType motion_sensor
 
+  .\pio-upload.ps1 -Flavor development -DeviceType pixels_light
+  .\pio-upload.ps1 -Flavor production  -DeviceType pixels_light
+  .\pio-upload.ps1 -Flavor test        -DeviceType pixels_light
+
+Before the first upload, set ESP_SECRET in the local .env file. The upload
+script reads the connected ESP MAC, reuses its saved/backend secret or creates
+one, submits it to https://api.driqon.in, and embeds it in an ignored generated
+header before building. If more than one serial device is connected, pass the
+ESP port explicitly, for example:
+
+  .\pio-upload.ps1 -Flavor production -DeviceType single_node -Port COM4
+
+After connecting to WiFi, the firmware requests MQTT credentials from
+POST /esp/bootstrap-mqtt with device_id and mac_address set to the ESP MAC
+address, plus the embedded per-device secret. The backend must have that MAC
+registered and the secret previously submitted by the upload provisioning step.
+
 The motion_sensor build uses PIR OUT on GPIO4 (D2 on NodeMCU/Wemos),
 publishes "detected" / "clear" on its provisioned MQTT state topic, and
 does not enable relay control. Change motion_sensor_pin in config.h if the
 PIR output is wired to another GPIO. The test flavor requires the actual
 test API URL to be supplied as DRIQON_TEST_API_BASE_URL in its build flags.
+
+The pixels_light build targets WS2811 addressable LEDs. Defaults are 30 pixels
+on GPIO5 (D1 on NodeMCU/Wemos); change DRIQON_PIXELS_DATA_PIN and
+DRIQON_PIXELS_COUNT in config.h or override them with PlatformIO build flags.
+The relay is disabled for this device type. MQTT commands are JSON published
+to the provisioned command topic; see pixels_light.h for supported controls.

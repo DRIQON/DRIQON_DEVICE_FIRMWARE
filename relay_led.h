@@ -11,7 +11,7 @@
 
 void applyRelayState()
 {
-#if !DRIQON_IS_MOTION_SENSOR
+#if !DRIQON_IS_MOTION_SENSOR && !DRIQON_IS_PIXELS_LIGHT
     digitalWrite(relay, relayState ? HIGH : LOW);
 #endif
 }
@@ -19,7 +19,7 @@ void applyRelayState()
 
 void saveRelayState()
 {
-#if !DRIQON_IS_MOTION_SENSOR
+#if !DRIQON_IS_MOTION_SENSOR && !DRIQON_IS_PIXELS_LIGHT
     preferences.begin("wifi", false);
     preferences.putBool("relay_state", relayState);
     preferences.end();
@@ -29,7 +29,7 @@ void saveRelayState()
 
 void publishRelayState()
 {
-#if !DRIQON_IS_MOTION_SENSOR
+#if !DRIQON_IS_MOTION_SENSOR && !DRIQON_IS_PIXELS_LIGHT
     Serial.println("=== publishRelayState() START ===");
 
     Serial.print("MQTT connected: ");
@@ -70,7 +70,7 @@ void publishRelayState()
 // The physical button never calls this from its ISR.
 void toggleRelay()
 {
-#if !DRIQON_IS_MOTION_SENSOR
+#if !DRIQON_IS_MOTION_SENSOR && !DRIQON_IS_PIXELS_LIGHT
     relayState = !relayState;
 
     applyRelayState();
@@ -86,11 +86,50 @@ void toggleRelay()
 
 void updateBlueLED()
 {
-    // FIX (2026-09-26 v2): while the reset button is held down, the
-    // watchdog owns this LED directly for instant feedback — don't
-    // let the normal WiFi/MQTT/relay blink logic override it.
+    // Reset progress overrides every normal LED state and is
+    // independent of whether the button remains pressed.
+    if (resetTriggered || emergencyResetRequested)
+    {
+        unsigned long currentMillis = millis();
+        if (currentMillis - previousLedMillis >= LED_FAST_BLINK_INTERVAL)
+        {
+            previousLedMillis = currentMillis;
+            ledState = !ledState;
+            digitalWrite(Blue_led, ledState);
+        }
+        return;
+    }
+
+    // Before the reset threshold, a held button gets a steady light.
     if (resetLedOverrideActive)
     {
+        digitalWrite(Blue_led, HIGH);
+        return;
+    }
+
+    // Provisioning AP means the device is ready for WiFi setup.
+    if (provisioningAPStarted)
+    {
+        unsigned long currentMillis = millis();
+        if (currentMillis - previousLedMillis >= LED_FAST_BLINK_INTERVAL)
+        {
+            previousLedMillis = currentMillis;
+            ledState = !ledState;
+            digitalWrite(Blue_led, ledState);
+        }
+        return;
+    }
+
+    // WiFi is connected, but the backend/MQTT connection is pending.
+    if (WiFi.status() == WL_CONNECTED && !client.connected())
+    {
+        unsigned long currentMillis = millis();
+        if (currentMillis - previousLedMillis >= LED_SLOW_BLINK_INTERVAL)
+        {
+            previousLedMillis = currentMillis;
+            ledState = !ledState;
+            digitalWrite(Blue_led, ledState);
+        }
         return;
     }
 
@@ -111,6 +150,8 @@ void updateBlueLED()
     {
 #if DRIQON_IS_MOTION_SENSOR
         digitalWrite(Blue_led, motionDetected ? HIGH : LOW);
+#elif DRIQON_IS_PIXELS_LIGHT
+        digitalWrite(Blue_led, LOW);
 #else
         // Solid, tied to relay state
         digitalWrite(Blue_led, relayState ? HIGH : LOW);
