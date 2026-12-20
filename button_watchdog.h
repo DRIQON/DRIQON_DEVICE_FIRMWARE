@@ -124,6 +124,13 @@ void IRAM_ATTR buttonISR()
 
 void buttonWatchdog()
 {
+    // The updater yields while streaming, so timer callbacks can still run.
+    // Ignore physical reset holds until the OTA attempt has finished.
+    if (otaInProgress)
+    {
+        return;
+    }
+
     if (!buttonInputArmed)
     {
         return;
@@ -152,12 +159,25 @@ void buttonWatchdog()
 
     if (!pressedNow)
     {
-        // Button not currently held — clear any in-progress hold
-        // and wait for the next press to start the count over.
-        resetHoldActive = false;
-        resetHoldStartMillis = 0;
+        // Require a stable release before clearing the hold. A brief
+        // HIGH reading from contact bounce must not restart the full
+        // 10-second countdown.
+        if (resetReleaseStartMillis == 0)
+        {
+            resetReleaseStartMillis = millis();
+        }
+
+        if ((unsigned long)(millis() - resetReleaseStartMillis) >=
+            BUTTON_RELEASE_DEBOUNCE_TIME)
+        {
+            resetHoldActive = false;
+            resetHoldStartMillis = 0;
+        }
         return;
     }
+
+    // Any LOW sample means the same press is still being held.
+    resetReleaseStartMillis = 0;
 
     if (!resetHoldActive)
     {

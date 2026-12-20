@@ -38,7 +38,7 @@ void beginPixelsLight()
 
 void publishPixelsState()
 {
-    if (!client.connected() || stateTopic.length() == 0)
+    if (!mqttClientObj.connected() || stateTopic.length() == 0)
         return;
 
     StaticJsonDocument<192> state;
@@ -60,7 +60,7 @@ void publishPixelsState()
     char payload[192];
     size_t length = serializeJson(state, payload, sizeof(payload));
     if (length > 0)
-        client.publish(stateTopic.c_str(), payload, true);
+        mqttClientObj.publish(stateTopic.c_str(), payload, true);
 }
 
 void showSolidPixelColor()

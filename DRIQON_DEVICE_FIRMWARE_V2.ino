@@ -71,7 +71,7 @@
 
   E) EVERYTHING ELSE
      Button debounce, LED blink, relay toggle, MQTT reconnect
-     (non-blocking, never uses `while(!client.connected())`),
+     (non-blocking, never uses `while(!mqttClientObj.connected())`),
      WiFi reconnect (non-blocking), OTA flow, MQTT topics,
      provisioning HTTP server routes, and JSON handling are
      UNCHANGED in logic — only the includes/types needed to
@@ -207,6 +207,7 @@
 
 #include <time.h>
 #include <Ticker.h>
+#include <new>
 #include <ESP8266mDNS.h>       // NEW: driqon-<deviceID>.local advertisement
 
 #include "environment.h"
@@ -223,6 +224,7 @@ static const char DRIQON_DEVICE_SECRET_EMBEDDED[] __attribute__((used)) = DRIQON
 #else
 #include "certificate.h"
 #endif
+#include "api_certificate.h"
 
 // ============================================================
 // MQTT BROKER CA CERTIFICATE
@@ -253,8 +255,19 @@ static const char DRIQON_DEVICE_SECRET_EMBEDDED[] __attribute__((used)) = DRIQON
 void setup()
 {
     Serial.begin(115200);
+    Serial.print("Reset reason: ");
+    Serial.println(ESP.getResetReason());
+    Serial.print("Reset info: ");
+    Serial.println(ESP.getResetInfo());
     Serial.print("Environment: ");
     Serial.println(DRIQON_ENV_NAME);
+
+    // Run a persisted OTA before constructing MQTT/BearSSL clients,
+    // starting the web server, or allocating application state.
+    if (runPendingOTAAtBoot())
+    {
+        return;
+    }
 
     // ==========================================================
     // GPIO
@@ -299,6 +312,7 @@ void setup()
 
     deviceID = WiFi.macAddress();
     deviceID.replace(":", "");
+    deviceID.toUpperCase();
 
     Serial.println();
     Serial.println("==============================");
@@ -360,15 +374,26 @@ void setup()
     // MQTT CONFIGURATION
     // ==========================================================
 
+    if (!initializeMqttClient())
+    {
+        Serial.println("MQTT client allocation failed; restarting");
+        ESP.restart();
+        return;
+    }
+    configureMqttPacketBuffer();
+
     // Load the broker's CA certificate so the TLS handshake to
     // Mosquitto on port 8883 can be verified. Must be called
-    // before client.connect() is ever used. BearSSL equivalent
+    // before mqttClientObj.connect() is ever used. BearSSL equivalent
     // of ESP32's wifiClient.setCACert(mqtt_ca_cert). Note: this
     // cert validation checks dates against the device clock,
     // which is why syncTime() is called (in reconnectMQTT()) and
     // pushes the time into BearSSL via setX509Time() before the
     // first connect attempt — see FIX note at top of file.
-    wifiClient.setTrustAnchors(&mqttCaCertList);
+    if (!configureMqttTLS())
+    {
+        Serial.println("MQTT connection setup deferred: TLS configuration failed");
+    }
 
     // FIX (2026-09-23): raised RX buffer from 1024 to 4096 bytes.
     // 1024 is too small to buffer the broker's Certificate
@@ -377,13 +402,11 @@ void setup()
     // PubSubClient then reported a generic connect failure
     // (state -2) with no useful detail. TX stays small since MQTT
     // frames from this device are short.
-    wifiClient.setBufferSizes(4096, 512);
-
     if (mqttHost.length() > 0)
     {
-        client.setServer(mqttHost.c_str(), mqttPort);
+        mqttClientObj.setServer(mqttHost.c_str(), mqttPort);
     }
-    client.setCallback(callback);
+    mqttClientObj.setCallback(callback);
 
     // ==========================================================
     // HTTP SERVER ROUTES
@@ -493,6 +516,7 @@ void setup()
         // --------------------------------------------------------
 
         WiFi.mode(WIFI_STA);
+        enableWiFiStabilitySettings();
         WiFi.begin(savedSSID.c_str(), savedPassword.c_str());
 
         /*
@@ -544,6 +568,14 @@ void loop()
         return;
     }
 
+    // OTA owns WiFi, flash, and MQTT until the attempt finishes.
+    // Do not run reconnect, provisioning, button, or animation work.
+    if (otaInProgress)
+    {
+        yield();
+        return;
+    }
+
     // GPIO0 is the ESP8266 boot strap pin. Wait a few seconds before
     // accepting physical-button events so boot/restart transitions cannot
     // become a false emergency reset.
@@ -564,6 +596,7 @@ void loop()
         // left stuck on from before the reboot.
         resetHoldActive = false;
         resetHoldStartMillis = 0;
+        resetReleaseStartMillis = 0;
         resetLedOverrideActive = false;
         digitalWrite(Blue_led, LOW);
 
@@ -691,13 +724,30 @@ void loop()
         reconnectMQTT();
     }
 
+    publishPendingOTAFailure();
+
+    // OTA report delivery uses HTTPS and does not depend on MQTT
+    // being connected. It retries until the API acknowledges it.
+    reportPendingOTASuccess();
+
     // ==========================================================
     // MQTT LOOP
     // ==========================================================
 
-    if (client.connected())
+    if (mqttClientObj.connected())
     {
-        client.loop();
+        mqttClientObj.loop();
+    }
+
+    if (otaCommandPending)
+    {
+        otaCommandPending = false;
+        Serial.println("OTA handling starting after MQTT callback cleanup");
+        updateFirmware(pendingOTAURL, pendingOTARequestId, pendingOTAVersion);
+        pendingOTAURL[0] = '\0';
+        pendingOTARequestId[0] = '\0';
+        pendingOTAVersion[0] = '\0';
+        return;
     }
 
 #if DRIQON_IS_MOTION_SENSOR

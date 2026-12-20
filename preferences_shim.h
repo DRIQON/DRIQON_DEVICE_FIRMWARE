@@ -92,6 +92,13 @@ public:
         _doc.remove(key);
     }
 
+    void releaseMemory()
+    {
+        _doc.clear();
+        _doc.shrinkToFit();
+        _path = "";
+    }
+
 private:
     static bool fsMounted;
     String _path;

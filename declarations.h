@@ -52,8 +52,13 @@ void startDeviceMDNS();
 void handleProvisionKey();
 
 void reconnectMQTT();
+bool initializeMqttClient();
+bool configureMqttTLS();
+void publishPendingOTAFailure();
 void callback(char* topic, byte* payload, unsigned int length);
 
-bool updateFirmware(String firmwareURL);
+bool updateFirmware(const char* firmwareURL, const char* requestId, const char* version);
+bool runPendingOTAAtBoot();
+void reportPendingOTASuccess();
 
 #endif // DRIQON_DECLARATIONS_H

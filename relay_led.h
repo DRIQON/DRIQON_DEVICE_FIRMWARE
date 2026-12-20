@@ -33,7 +33,7 @@ void publishRelayState()
     Serial.println("=== publishRelayState() START ===");
 
     Serial.print("MQTT connected: ");
-    Serial.println(client.connected() ? "YES" : "NO");
+    Serial.println(mqttClientObj.connected() ? "YES" : "NO");
 
     Serial.print("State topic: ");
     Serial.println(stateTopic);
@@ -41,11 +41,11 @@ void publishRelayState()
     Serial.print("State value: ");
     Serial.println(relayState ? "ON" : "OFF");
 
-    if (client.connected())
+    if (mqttClientObj.connected())
     {
         Serial.println("Calling client.publish()...");
 
-        bool published = client.publish(
+        bool published = mqttClientObj.publish(
             stateTopic.c_str(),
             relayState ? "ON" : "OFF",
             true
@@ -121,7 +121,7 @@ void updateBlueLED()
     }
 
     // WiFi is connected, but the backend/MQTT connection is pending.
-    if (WiFi.status() == WL_CONNECTED && !client.connected())
+    if (WiFi.status() == WL_CONNECTED && !mqttClientObj.connected())
     {
         unsigned long currentMillis = millis();
         if (currentMillis - previousLedMillis >= LED_SLOW_BLINK_INTERVAL)
@@ -133,7 +133,7 @@ void updateBlueLED()
         return;
     }
 
-    bool offline = (WiFi.status() != WL_CONNECTED) || !client.connected();
+    bool offline = (WiFi.status() != WL_CONNECTED) || !mqttClientObj.connected();
 
     if (offline)
     {
@@ -162,11 +162,11 @@ void updateBlueLED()
 void publishMotionState()
 {
 #if DRIQON_IS_MOTION_SENSOR
-    if (!client.connected() || stateTopic.length() == 0)
+    if (!mqttClientObj.connected() || stateTopic.length() == 0)
         return;
 
     const char* state = motionDetected ? "detected" : "clear";
-    bool published = client.publish(stateTopic.c_str(), state, true);
+    bool published = mqttClientObj.publish(stateTopic.c_str(), state, true);
     Serial.print("Motion state publish (");
     Serial.print(state);
     Serial.print("): ");

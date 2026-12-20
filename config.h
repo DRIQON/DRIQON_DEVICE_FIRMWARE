@@ -45,6 +45,9 @@
 // an interrupt-dependent one — see buttonWatchdog() below.
 const unsigned long BUTTON_RESET_TIME = 10000;
 const unsigned long BUTTON_DEBOUNCE_TIME = 50;
+// Ignore brief HIGH glitches while a long press is in progress. GPIO0
+// and physical switch contacts can momentarily bounce during a hold.
+const unsigned long BUTTON_RELEASE_DEBOUNCE_TIME = 200;
 
 // The physical button is interrupt-driven so it does not depend on
 // loop() being available during HTTP/MQTT/OTA operations. These
@@ -77,6 +80,7 @@ uint32_t emergencyResetRTCValue = 0;
 // above — see buttonWatchdog().
 unsigned long resetHoldStartMillis = 0;
 bool resetHoldActive = false;
+unsigned long resetReleaseStartMillis = 0;
 volatile bool resetTriggered = false;
 
 // FIX (2026-09-29): the Ticker callback (buttonWatchdog) only sets
@@ -183,7 +187,7 @@ const char* DEVICE_TYPE = "pixels_light";
 const char* DEVICE_TYPE = "single_node";
 #endif
 
-const char* FIRMWARE_VERSION = "1.0.0";
+const char* FIRMWARE_VERSION = "1.0.18";
 
 const char* HARDWARE_VERSION = "1.0";
 
@@ -191,6 +195,6 @@ const char* HARDWARE_VERSION = "1.0";
 // OTA STATE
 // ============================================================
 
-bool otaInProgress = false;
+volatile bool otaInProgress = false;
 
 #endif // DRIQON_CONFIG_H

@@ -7,8 +7,27 @@
 // /update-wifi, /scan, /device-info).
 // ============================================================
 
+void enableWiFiStabilitySettings()
+{
+    // Let the ESP8266 SDK restore the station link after brief AP
+    // dropouts. Credentials are stored by the application, so avoid
+    // writing SDK WiFi settings to flash on each reconnect attempt.
+    WiFi.setAutoReconnect(true);
+    WiFi.persistent(false);
+
+    // Keep the radio responsive instead of entering modem sleep. This
+    // is appropriate for a powered device and can help in busy WiFi
+    // environments.
+    WiFi.setSleepMode(WIFI_NONE_SLEEP);
+}
+
 void reconnectWiFi()
 {
+    if (otaInProgress)
+    {
+        return;
+    }
+
     // Don't fight the AP/provisioning flow
     if (provisioningAPStarted)
     {
@@ -41,11 +60,17 @@ void reconnectWiFi()
 
 void startProvisioningAP()
 {
+    if (otaInProgress)
+    {
+        return;
+    }
+
     Serial.println("Starting provisioning AP...");
 
     String apName = "DRIQON_" + deviceID;
 
     WiFi.mode(WIFI_AP_STA);
+    enableWiFiStabilitySettings();
     WiFi.softAP(apName.c_str());
 
     provisioningAPStarted = true;
@@ -59,6 +84,11 @@ void startProvisioningAP()
 
 void reset_wifi_credential()
 {
+    if (otaInProgress)
+    {
+        return;
+    }
+
     Serial.println("Button held 10s — resetting WiFi credentials");
 
     preferences.begin("wifi", false);
@@ -138,6 +168,7 @@ void updateWiFiCredentials()
     WiFi.softAPdisconnect(true);
     provisioningAPStarted = false;
     WiFi.mode(WIFI_STA);
+    enableWiFiStabilitySettings();
     WiFi.disconnect();
     delay(100);
     WiFi.begin(ssid.c_str(), password.c_str());
@@ -388,6 +419,7 @@ void configureWiFi()
     provisioningAPStarted = false;
 
     WiFi.mode(WIFI_STA);
+    enableWiFiStabilitySettings();
 
     WiFi.begin(ssid.c_str(), password.c_str());
 

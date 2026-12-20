@@ -46,9 +46,36 @@ String provisioningClaim;
 // encrypted connections on port 8883. setTrustAnchors() is called
 // on this in setup() so the ESP8266 can verify the broker's
 // certificate (BearSSL equivalent of ESP32's setCACert()).
-BearSSL::WiFiClientSecure wifiClient;
-BearSSL::X509List mqttCaCertList(mqtt_ca_cert);
-PubSubClient client(wifiClient);
+union MQTTTLSClientStorage
+{
+    MQTTTLSClientStorage() {}
+    ~MQTTTLSClientStorage() {}
+    BearSSL::WiFiClientSecure value;
+};
+
+union MQTTClientStorage
+{
+    MQTTClientStorage() {}
+    ~MQTTClientStorage() {}
+    PubSubClient value;
+};
+
+// These clients allocate heap in their constructors, so construct them only
+// after setup() has ruled out a pending boot-time OTA.
+MQTTTLSClientStorage mqttTLSClientStorage;
+MQTTClientStorage mqttClientStorage;
+bool mqttClientInitialized = false;
+#define wifiClient (mqttTLSClientStorage.value)
+#define mqttClientObj (mqttClientStorage.value)
+
+BearSSL::X509List* mqttCaCertList = nullptr;
+
+// Keep OTA command data in fixed storage until callback() returns. This
+// lets its JSON document and payload String be released before HTTPS starts.
+char pendingOTAURL[448] = {0};
+char pendingOTARequestId[80] = {0};
+char pendingOTAVersion[40] = {0};
+volatile bool otaCommandPending = false;
 
 String deviceID;
 

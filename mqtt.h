@@ -3,6 +3,41 @@
 
 #include "environment.h"
 
+bool initializeMqttClient()
+{
+    if (mqttClientInitialized)
+    {
+        return true;
+    }
+
+    new (&wifiClient) BearSSL::WiFiClientSecure();
+    new (&mqttClientObj) PubSubClient(wifiClient);
+    mqttClientInitialized = true;
+    return true;
+}
+
+bool configureMqttTLS()
+{
+    if (!initializeMqttClient())
+    {
+        return false;
+    }
+
+    if (mqttCaCertList == nullptr)
+    {
+        mqttCaCertList = new (std::nothrow) BearSSL::X509List(mqtt_ca_cert);
+        if (mqttCaCertList == nullptr)
+        {
+            Serial.println("MQTT TLS setup failed: could not allocate CA certificate");
+            return false;
+        }
+    }
+
+    wifiClient.setTrustAnchors(mqttCaCertList);
+    wifiClient.setBufferSizes(4096, 512);
+    return true;
+}
+
 // ============================================================
 // mqtt.h — MQTT credential bootstrap, NTP time sync (needed for
 // BearSSL cert validation), non-blocking MQTT reconnect, and
@@ -212,7 +247,7 @@ bool bootstrapMQTTCredential()
     mqttCredentialWarningCount = 0;
     mqttConnectFailures = 0;
 
-    client.setServer(mqttHost.c_str(), mqttPort);
+    mqttClientObj.setServer(mqttHost.c_str(), mqttPort);
 
     Serial.println("MQTT credentials received and saved");
     Serial.print("MQTT Host: ");
@@ -247,7 +282,7 @@ bool bootstrapMQTTCredential()
 // though WiFi and the broker itself are both working fine.
 //
 // This is called once, the first time reconnectMQTT() runs after
-// WiFi is up, before the first client.connect() attempt. It also
+// WiFi is up, before the first mqttClientObj.connect() attempt. It also
 // pushes the synced time into the BearSSL client via
 // setX509Time(), which is how BearSSL is told what "now" is for
 // cert validation on this platform (it has no RTC of its own to
@@ -278,13 +313,227 @@ bool syncTime()
     Serial.print("Time synced: ");
     Serial.println(now);
 
-    wifiClient.setX509Time(now);
+    if (mqttClientInitialized)
+    {
+        wifiClient.setX509Time(now);
+    }
     return true;
+}
+
+// Report a completed OTA only from the firmware running after reboot.
+// The persisted record remains intact until the API acknowledges it.
+void reportPendingOTASuccess()
+{
+    static unsigned long lastAttemptMillis = 0;
+    static bool attemptedThisBoot = false;
+    static bool versionMismatchLogged = false;
+    const unsigned long retryInterval = 30000;
+
+    if (attemptedThisBoot && millis() - lastAttemptMillis < retryInterval)
+    {
+        return;
+    }
+
+    if (WiFi.status() != WL_CONNECTED)
+    {
+        return;
+    }
+
+    preferences.begin("wifi", true);
+    bool reportPending = preferences.getBool("otaReportPending", false);
+    String requestId = preferences.getString("otaRequestId", "");
+    String version = preferences.getString("otaVersion", "");
+    preferences.end();
+
+    if (!reportPending)
+    {
+        return;
+    }
+
+    if (requestId.length() == 0)
+    {
+        Serial.println("OTA success reporting skipped: request_id missing");
+        return;
+    }
+
+    if (version.length() == 0)
+    {
+        Serial.println("OTA success reporting skipped: version missing");
+        return;
+    }
+
+    if (version != FIRMWARE_VERSION)
+    {
+        if (!versionMismatchLogged)
+        {
+            Serial.print("OTA success report deferred: running firmware ");
+            Serial.print(FIRMWARE_VERSION);
+            Serial.print(" does not match target ");
+            Serial.println(version);
+            versionMismatchLogged = true;
+        }
+        return;
+    }
+
+    if (strlen(DRIQON_DEVICE_SECRET_EMBEDDED) < 32)
+    {
+        Serial.println("OTA success report deferred: registered device secret is unavailable");
+        return;
+    }
+
+    if (!timeSynced)
+    {
+        timeSynced = syncTime();
+        if (!timeSynced)
+        {
+            return;
+        }
+    }
+
+    // Give the HTTPS TLS handshake the available ESP8266 heap.
+    // The normal MQTT reconnect loop will reconnect on the next pass.
+    if (mqttClientObj.connected())
+    {
+        mqttClientObj.disconnect();
+    }
+
+    lastAttemptMillis = millis();
+    attemptedThisBoot = true;
+
+    BearSSL::WiFiClientSecure secureClient;
+    BearSSL::X509List apiCaCertList(api_ca_cert);
+    secureClient.setTrustAnchors(&apiCaCertList);
+    secureClient.setX509Time(time(nullptr));
+    secureClient.setBufferSizes(4096, 512);
+
+    HTTPClient http;
+    String endpoint = String("https://api.driqon.in/devices/") +
+                      deviceID + "/ota/success";
+    Serial.print("OTA success report endpoint: ");
+    Serial.println(endpoint);
+    http.setTimeout(12000);
+
+    if (!http.begin(secureClient, endpoint))
+    {
+        Serial.println("OTA success report: HTTPS setup failed; will retry");
+        return;
+    }
+
+    http.setAuthorization(deviceID.c_str(), DRIQON_DEVICE_SECRET_EMBEDDED);
+    http.addHeader("Content-Type", "application/json");
+
+    JsonDocument requestDoc;
+    requestDoc["request_id"] = requestId;
+    requestDoc["version"] = version;
+    String requestBody;
+    serializeJson(requestDoc, requestBody);
+
+    int httpCode = http.POST(requestBody);
+    String responseBody = http.getString();
+    http.end();
+
+    if (httpCode < 200 || httpCode >= 300)
+    {
+        Serial.print("OTA success report response: ");
+        Serial.println(responseBody.substring(0, 180));
+    }
+
+    JsonDocument responseDoc;
+    DeserializationError parseError = deserializeJson(responseDoc, responseBody);
+    String responseStatus = parseError ? "" : String(responseDoc["status"] | "");
+
+    if (httpCode >= 200 && httpCode < 300 && responseStatus == "succeeded")
+    {
+        preferences.begin("wifi", false);
+        preferences.remove("otaRequestId");
+        preferences.remove("otaVersion");
+        preferences.remove("otaReportPending");
+        preferences.end();
+        Serial.println("OTA success report acknowledged by backend");
+        return;
+    }
+
+    Serial.print("OTA success report failed (HTTP ");
+    Serial.print(httpCode);
+    Serial.println("); will retry");
+}
+
+void publishPendingOTAFailure()
+{
+    if (!mqttClientObj.connected() || statusTopic.length() == 0)
+    {
+        return;
+    }
+
+    preferences.begin("wifi", true);
+    bool pending = preferences.getBool("otaFailurePending", false);
+    String requestId = preferences.getString("otaFailureRequestId", "");
+    String version = preferences.getString("otaFailureVersion", "");
+    String error = preferences.getString("otaFailureError", "OTA failed");
+    uint32_t freeHeap = preferences.getString("otaFailureFreeHeap", "0").toInt();
+    uint32_t maxFreeBlock = preferences.getString("otaFailureMaxBlock", "0").toInt();
+    preferences.end();
+    preferences.releaseMemory();
+
+    if (!pending)
+    {
+        return;
+    }
+
+    JsonDocument report;
+    report["command"] = "OTA_RESULT";
+    report["status"] = "failed";
+    report["request_id"] = requestId;
+    report["version"] = version;
+    report["error"] = error;
+    report["free_heap"] = freeHeap;
+    report["max_free_block"] = maxFreeBlock;
+
+    char payload[384];
+    size_t payloadLength = serializeJson(report, payload, sizeof(payload));
+    if (payloadLength == 0 ||
+        !mqttClientObj.publish(statusTopic.c_str(), (const uint8_t*)payload,
+                               payloadLength, false))
+    {
+        Serial.println("OTA failure report publish failed; will retry");
+        return;
+    }
+
+    preferences.begin("wifi", false);
+    preferences.remove("otaFailurePending");
+    preferences.remove("otaFailureRequestId");
+    preferences.remove("otaFailureVersion");
+    preferences.remove("otaFailureError");
+    preferences.remove("otaFailureFreeHeap");
+    preferences.remove("otaFailureMaxBlock");
+    preferences.end();
+    preferences.releaseMemory();
+    Serial.println("OTA failure report published");
 }
 
 // ============================================================
 // MQTT RECONNECT
 // ============================================================
+
+bool configureMqttPacketBuffer()
+{
+    if (!initializeMqttClient())
+    {
+        Serial.println("MQTT packet buffer setup failed: client allocation failed");
+        return false;
+    }
+
+    const uint16_t requiredSize = 512;
+    bool resized = mqttClientObj.setBufferSize(requiredSize);
+    uint16_t configuredSize = mqttClientObj.getBufferSize();
+
+    Serial.print("MQTT packet buffer setBufferSize(512): ");
+    Serial.println(resized ? "SUCCESS" : "FAILED");
+    Serial.print("MQTT packet buffer configured size: ");
+    Serial.println(configuredSize);
+
+    return resized && configuredSize >= requiredSize;
+}
 
 // ============================================================
 // MQTT RECONNECT
@@ -297,13 +546,26 @@ void reconnectMQTT()
 
       This function NEVER uses:
 
-          while (!client.connected())
+          while (!mqttClientObj.connected())
 
       MQTT reconnect remains completely non-blocking.
     */
 
-    if (WiFi.status() != WL_CONNECTED)
+    if (otaInProgress || WiFi.status() != WL_CONNECTED)
     {
+        return;
+    }
+
+    if (!initializeMqttClient())
+    {
+        return;
+    }
+
+    // Ensure inbound MQTT packets (including OTA JSON commands) fit
+    // before attempting a broker connection or subscribing.
+    if (mqttClientObj.getBufferSize() < 512 && !configureMqttPacketBuffer())
+    {
+        Serial.println("MQTT connect deferred: packet buffer is below 512 bytes");
         return;
     }
 
@@ -328,7 +590,7 @@ void reconnectMQTT()
     }
 
     // Already connected
-    if (client.connected())
+    if (mqttClientObj.connected())
     {
         return;
     }
@@ -345,6 +607,11 @@ void reconnectMQTT()
         {
             return;
         }
+    }
+
+    if (!configureMqttTLS())
+    {
+        return;
     }
 
     // --------------------------------------------------------
@@ -432,7 +699,7 @@ void reconnectMQTT()
 
     Serial.println("Starting TLS + MQTT connection...");
 
-    bool connected = client.connect(
+    bool connected = mqttClientObj.connect(
         deviceID.c_str(),
         mqttUsername.c_str(),
         mqttPassword.c_str(),
@@ -462,7 +729,7 @@ void reconnectMQTT()
         Serial.print("Subscribing to: ");
         Serial.println(cmdTopic);
 
-        if (client.subscribe(cmdTopic.c_str()))
+        if (mqttClientObj.subscribe(cmdTopic.c_str()))
         {
             Serial.println("MQTT SUBSCRIBE: SUCCESS");
         }
@@ -477,7 +744,7 @@ void reconnectMQTT()
 
         Serial.println("Publishing ONLINE status...");
 
-        bool statusPublished = client.publish(
+        bool statusPublished = mqttClientObj.publish(
             statusTopic.c_str(),
             "ONLINE",
             true
@@ -499,7 +766,7 @@ void reconnectMQTT()
 
         Serial.println("Publishing current relay state...");
 
-        bool statePublished = client.publish(
+        bool statePublished = mqttClientObj.publish(
             stateTopic.c_str(),
             relayState ? "ON" : "OFF",
             true
@@ -537,7 +804,7 @@ void reconnectMQTT()
         Serial.println("==============================");
 
         Serial.print("PubSubClient state: ");
-        Serial.println(client.state());
+        Serial.println(mqttClientObj.state());
 
         // ----------------------------------------------------
         // BearSSL error
@@ -605,6 +872,8 @@ void callback(char* topic, byte* payload, unsigned int length)
     Serial.println("==============================");
     Serial.print("MQTT Topic: ");
     Serial.println(topic);
+    Serial.print("MQTT payload length: ");
+    Serial.println(length);
     Serial.print("MQTT Message: ");
     Serial.println(msg);
     Serial.println("==============================");
@@ -630,20 +899,47 @@ void callback(char* topic, byte* payload, unsigned int length)
 
         if (!error)
         {
+            Serial.println("MQTT JSON parse: SUCCESS");
             String command = doc["command"] | "";
             command.toUpperCase();
 
             if (command == "OTA")
             {
                 String firmwareURL = doc["url"] | "";
+                String requestId = doc["request_id"] | "";
+                String version = doc["version"] | "";
 
                 Serial.println("OTA command received");
                 Serial.print("OTA URL: ");
                 Serial.println(firmwareURL);
+                if (requestId.length() > 0)
+                {
+                    Serial.print("OTA request ID: ");
+                    Serial.println(requestId);
+                }
+                Serial.print("OTA version: ");
+                Serial.println(version.length() > 0 ? version : "(missing)");
 
                 if (firmwareURL.length() > 0)
                 {
-                    updateFirmware(firmwareURL);
+                    if (otaCommandPending)
+                    {
+                        Serial.println("OTA command rejected: another OTA command is pending");
+                    }
+                    else if (firmwareURL.length() >= sizeof(pendingOTAURL) ||
+                             requestId.length() >= sizeof(pendingOTARequestId) ||
+                             version.length() >= sizeof(pendingOTAVersion))
+                    {
+                        Serial.println("OTA command rejected: one or more fields exceed the fixed buffer");
+                    }
+                    else
+                    {
+                        firmwareURL.toCharArray(pendingOTAURL, sizeof(pendingOTAURL));
+                        requestId.toCharArray(pendingOTARequestId, sizeof(pendingOTARequestId));
+                        version.toCharArray(pendingOTAVersion, sizeof(pendingOTAVersion));
+                        otaCommandPending = true;
+                        Serial.println("OTA command queued; MQTT callback will release its JSON memory first");
+                    }
                 }
                 else
                 {
@@ -659,17 +955,21 @@ void callback(char* topic, byte* payload, unsigned int length)
         }
         else
         {
-            Serial.print("JSON parse failed: ");
+            Serial.print("MQTT JSON parse: FAILED: ");
             Serial.println(error.c_str());
         }
+    }
+    else
+    {
+        Serial.println("MQTT JSON parse: SKIPPED (payload is not a JSON object)");
     }
 
 #if DRIQON_IS_PIXELS_LIGHT
     if (msg == "STATUS")
     {
         publishPixelsState();
-        if (client.connected())
-            client.publish(statusTopic.c_str(), "ONLINE", true);
+        if (mqttClientObj.connected())
+            mqttClientObj.publish(statusTopic.c_str(), "ONLINE", true);
         return;
     }
 #elif DRIQON_IS_MOTION_SENSOR
@@ -678,8 +978,8 @@ void callback(char* topic, byte* payload, unsigned int length)
     if (msg == "STATUS")
     {
         publishMotionState();
-        if (client.connected())
-            client.publish(statusTopic.c_str(), "ONLINE", true);
+        if (mqttClientObj.connected())
+            mqttClientObj.publish(statusTopic.c_str(), "ONLINE", true);
         return;
     }
 
@@ -702,11 +1002,11 @@ void callback(char* topic, byte* payload, unsigned int length)
 
         Serial.println("MQTT: Relay ON");
 
-        if (client.connected())
+        if (mqttClientObj.connected())
         {
             Serial.println("ON PUBLISHED ON TOPIC");
-            client.publish(stateTopic.c_str(), "ON", true);
-            client.publish(statusTopic.c_str(), "ONLINE", true);
+            mqttClientObj.publish(stateTopic.c_str(), "ON", true);
+            mqttClientObj.publish(statusTopic.c_str(), "ONLINE", true);
         }
 
         return;
@@ -725,10 +1025,10 @@ void callback(char* topic, byte* payload, unsigned int length)
 
         Serial.println("MQTT: Relay OFF");
 
-        if (client.connected())
+        if (mqttClientObj.connected())
         {
-            client.publish(stateTopic.c_str(), "OFF", true);
-            client.publish(statusTopic.c_str(), "ONLINE", true);
+            mqttClientObj.publish(stateTopic.c_str(), "OFF", true);
+            mqttClientObj.publish(statusTopic.c_str(), "ONLINE", true);
         }
 
         return;
@@ -740,10 +1040,10 @@ void callback(char* topic, byte* payload, unsigned int length)
 
     if (msg == "STATUS")
     {
-        if (client.connected())
+        if (mqttClientObj.connected())
         {
-            client.publish(stateTopic.c_str(), relayState ? "ON" : "OFF", true);
-            client.publish(statusTopic.c_str(), "ONLINE", true);
+            mqttClientObj.publish(stateTopic.c_str(), relayState ? "ON" : "OFF", true);
+            mqttClientObj.publish(statusTopic.c_str(), "ONLINE", true);
 
             Serial.println("Status sent");
         }
