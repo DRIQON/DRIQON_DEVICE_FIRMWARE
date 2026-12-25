@@ -74,7 +74,15 @@ void IRAM_ATTR buttonISR()
         // Change the actual relay immediately, even if loop() is
         // blocked inside HTTP/MQTT/OTA.
         relayState = !relayState;
+#if DRIQON_IS_4_NODE
+        for (uint8_t i = 0; i < 4; i++) relayStates[i] = relayState;
+#endif
         digitalWrite(relay, relayState ? HIGH : LOW);
+#if DRIQON_IS_4_NODE
+        digitalWrite(relay2, relayState ? HIGH : LOW);
+        digitalWrite(relay3, relayState ? HIGH : LOW);
+        digitalWrite(relay4, relayState ? HIGH : LOW);
+#endif
 
         // Persist/publish later from loop().
         buttonRelayEvent = true;
@@ -328,14 +336,19 @@ void performEmergencyReset()
     Serial.println("================================");
 
     // Immediate, unmistakable feedback that the hold registered.
+#if !DRIQON_IS_4_NODE
     digitalWrite(buzzer, HIGH);
     delay(150);
     digitalWrite(buzzer, LOW);
+#endif
 
     Serial.println("Clearing WiFi/MQTT credentials now...");
     clearAllStoredCredentials();
 
     relayState = false;
+#if DRIQON_IS_4_NODE
+    for (uint8_t i = 0; i < 4; i++) relayStates[i] = false;
+#endif
     applyRelayState();
 
     // Wait for the button to actually be released before
@@ -402,11 +415,16 @@ void handleEmergencyResetAfterBoot()
     clearAllStoredCredentials();
 
     relayState = false;
+#if DRIQON_IS_4_NODE
+    for (uint8_t i = 0; i < 4; i++) relayStates[i] = false;
+#endif
     applyRelayState();
 
+#if !DRIQON_IS_4_NODE
     digitalWrite(buzzer, HIGH);
     delay(150);
     digitalWrite(buzzer, LOW);
+#endif
 
     Serial.println("Emergency reset complete.");
     Serial.println("Device will enter provisioning mode.");

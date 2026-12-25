@@ -98,5 +98,8 @@ unsigned long motionClearStartMillis = 0;
 // ============================================================
 
 volatile bool relayState = false;
+#if DRIQON_IS_4_NODE
+volatile bool relayStates[4] = {false, false, false, false};
+#endif
 
 #endif // DRIQON_GLOBALS_H

@@ -24,6 +24,10 @@ bool syncTime();
 void applyRelayState();
 void saveRelayState();
 void publishRelayState();
+#if DRIQON_IS_4_NODE
+bool handleFourNodeCommand(JsonDocument& doc);
+void updateRelayAggregateState();
+#endif
 void toggleRelay();
 void updateBlueLED();
 void publishMotionState();

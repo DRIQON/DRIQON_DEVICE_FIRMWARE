@@ -16,14 +16,23 @@
 // in Tools -> Board (the D-labels only exist for NodeMCU/Wemos
 // variants; "Generic ESP8266 Module" doesn't define them).
 #define button      0    // GPIO0  = D3 on NodeMCU/Wemos (was 4)
+#if !defined(DRIQON_DEVICE_4_NODE)
 #define buzzer      14   // GPIO14 = D5 on NodeMCU/Wemos (was 5)
+#endif
 #if defined(DRIQON_DEVICE_MOTION_SENSOR)
 #define Blue_led    12   // GPIO12 = D6; GPIO4 is reserved for the motion sensor
+#elif defined(DRIQON_DEVICE_4_NODE)
+#define Blue_led    4    // GPIO4 = D2; blue status LED
 #else
 #define Blue_led    4    // GPIO4 = D2 on NodeMCU/Wemos
 #endif
 #define red_led     13  // GPIO13 = D7 on NodeMCU/Wemos (was 3)
 #define relay       5    // GPIO5  = D1 on NodeMCU/Wemos (was 6)
+#if defined(DRIQON_DEVICE_4_NODE)
+#define relay2      12   // GPIO12 = D6
+#define relay3      13   // GPIO13 = D7
+#define relay4      14   // GPIO14 = D5
+#endif
 #define motion_sensor_pin 4 // GPIO4 = D2 on NodeMCU/Wemos; PIR OUT (motion_sensor only)
 
 // WS2811 addressable strip defaults for pixels_light builds. Override
@@ -173,18 +182,26 @@ const unsigned long MOTION_CLEAR_DELAY = 30000;
 // DEVICE INFORMATION
 // ============================================================
 
-#if defined(DRIQON_DEVICE_MOTION_SENSOR)
+#if defined(DRIQON_DEVICE_4_NODE)
+#define DRIQON_IS_MOTION_SENSOR 0
+#define DRIQON_IS_PIXELS_LIGHT 0
+#define DRIQON_IS_4_NODE 1
+const char* DEVICE_TYPE = "4_node";
+#elif defined(DRIQON_DEVICE_MOTION_SENSOR)
 #define DRIQON_IS_MOTION_SENSOR 1
 const char* DEVICE_TYPE = "motion_sensor";
 #define DRIQON_IS_PIXELS_LIGHT 0
+#define DRIQON_IS_4_NODE 0
 #elif defined(DRIQON_DEVICE_PIXELS_LIGHT)
 #define DRIQON_IS_MOTION_SENSOR 0
 #define DRIQON_IS_PIXELS_LIGHT 1
 const char* DEVICE_TYPE = "pixels_light";
+#define DRIQON_IS_4_NODE 0
 #else
 #define DRIQON_IS_MOTION_SENSOR 0
 #define DRIQON_IS_PIXELS_LIGHT 0
 const char* DEVICE_TYPE = "single_node";
+#define DRIQON_IS_4_NODE 0
 #endif
 
 const char* FIRMWARE_VERSION = "1.0.18";

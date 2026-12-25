@@ -766,11 +766,16 @@ void reconnectMQTT()
 
         Serial.println("Publishing current relay state...");
 
+#if DRIQON_IS_4_NODE
+        publishRelayState();
+        bool statePublished = true;
+#else
         bool statePublished = mqttClientObj.publish(
             stateTopic.c_str(),
             relayState ? "ON" : "OFF",
             true
         );
+#endif
 
         Serial.print("State publish: ");
         Serial.println(
@@ -903,6 +908,10 @@ void callback(char* topic, byte* payload, unsigned int length)
             String command = doc["command"] | "";
             command.toUpperCase();
 
+#if DRIQON_IS_4_NODE
+            if (handleFourNodeCommand(doc)) return;
+#endif
+
             if (command == "OTA")
             {
                 String firmwareURL = doc["url"] | "";
@@ -995,7 +1004,12 @@ void callback(char* topic, byte* payload, unsigned int length)
 
     if (msg == "ON")
     {
+#if DRIQON_IS_4_NODE
+        for (uint8_t i = 0; i < 4; i++) relayStates[i] = true;
         relayState = true;
+#else
+        relayState = true;
+#endif
 
         applyRelayState();
         saveRelayState();
@@ -1005,7 +1019,11 @@ void callback(char* topic, byte* payload, unsigned int length)
         if (mqttClientObj.connected())
         {
             Serial.println("ON PUBLISHED ON TOPIC");
+#if DRIQON_IS_4_NODE
+            publishRelayState();
+#else
             mqttClientObj.publish(stateTopic.c_str(), "ON", true);
+#endif
             mqttClientObj.publish(statusTopic.c_str(), "ONLINE", true);
         }
 
@@ -1018,7 +1036,12 @@ void callback(char* topic, byte* payload, unsigned int length)
 
     if (msg == "OFF")
     {
+#if DRIQON_IS_4_NODE
+        for (uint8_t i = 0; i < 4; i++) relayStates[i] = false;
         relayState = false;
+#else
+        relayState = false;
+#endif
 
         applyRelayState();
         saveRelayState();
@@ -1027,7 +1050,11 @@ void callback(char* topic, byte* payload, unsigned int length)
 
         if (mqttClientObj.connected())
         {
+#if DRIQON_IS_4_NODE
+            publishRelayState();
+#else
             mqttClientObj.publish(stateTopic.c_str(), "OFF", true);
+#endif
             mqttClientObj.publish(statusTopic.c_str(), "ONLINE", true);
         }
 
@@ -1042,7 +1069,11 @@ void callback(char* topic, byte* payload, unsigned int length)
     {
         if (mqttClientObj.connected())
         {
+#if DRIQON_IS_4_NODE
+            publishRelayState();
+#else
             mqttClientObj.publish(stateTopic.c_str(), relayState ? "ON" : "OFF", true);
+#endif
             mqttClientObj.publish(statusTopic.c_str(), "ONLINE", true);
 
             Serial.println("Status sent");

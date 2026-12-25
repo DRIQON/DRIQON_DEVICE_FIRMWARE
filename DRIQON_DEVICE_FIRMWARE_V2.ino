@@ -274,11 +274,24 @@ void setup()
     // ==========================================================
 
     pinMode(button, INPUT_PULLUP);
+#if !DRIQON_IS_4_NODE
     pinMode(buzzer, OUTPUT);
+#endif
     pinMode(Blue_led, OUTPUT);
+#if !DRIQON_IS_4_NODE
     pinMode(red_led, OUTPUT);
+#endif
 #if !DRIQON_IS_MOTION_SENSOR && !DRIQON_IS_PIXELS_LIGHT
     pinMode(relay, OUTPUT);
+#if DRIQON_IS_4_NODE
+    pinMode(relay2, OUTPUT);
+    pinMode(relay3, OUTPUT);
+    pinMode(relay4, OUTPUT);
+    digitalWrite(relay, LOW);
+    digitalWrite(relay2, LOW);
+    digitalWrite(relay3, LOW);
+    digitalWrite(relay4, LOW);
+#endif
 #elif DRIQON_IS_MOTION_SENSOR
     pinMode(motion_sensor_pin, INPUT);
     motionDetected = digitalRead(motion_sensor_pin) == HIGH;
@@ -290,9 +303,13 @@ void setup()
     beginPixelsLight();
 #endif
 
+#if !DRIQON_IS_4_NODE
     digitalWrite(buzzer, LOW);
+#endif
     digitalWrite(Blue_led, LOW);
+#if !DRIQON_IS_4_NODE
     digitalWrite(red_led, LOW);
+#endif
 
     // Physical button is independent of loop().
 #if !DRIQON_IS_MOTION_SENSOR
@@ -356,7 +373,15 @@ void setup()
     stateTopic = preferences.getString("stateTopic", "");
     statusTopic = preferences.getString("statusTopic", "");
 
+#if DRIQON_IS_4_NODE
+    relayStates[0] = preferences.getBool("relay1_state", false);
+    relayStates[1] = preferences.getBool("relay2_state", false);
+    relayStates[2] = preferences.getBool("relay3_state", false);
+    relayStates[3] = preferences.getBool("relay4_state", false);
+    updateRelayAggregateState();
+#else
     relayState = preferences.getBool("relay_state", false);
+#endif
 
     preferences.end();
 

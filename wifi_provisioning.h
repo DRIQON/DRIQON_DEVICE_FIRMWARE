@@ -105,9 +105,11 @@ void reset_wifi_credential()
     preferences.remove("provisioningClaim");
     preferences.end();
 
+#if !DRIQON_IS_4_NODE
     digitalWrite(buzzer, HIGH);
     delay(300);
     digitalWrite(buzzer, LOW);
+#endif
 
     Serial.println("Credentials cleared, restarting...");
 
@@ -451,12 +453,16 @@ void configureWiFi()
         Serial.print("IP Address: ");
         Serial.println(WiFi.localIP());
 
+#if !DRIQON_IS_4_NODE
         digitalWrite(buzzer, HIGH);
+#endif
         digitalWrite(Blue_led, HIGH);
 
         delay(500);
 
+#if !DRIQON_IS_4_NODE
         digitalWrite(buzzer, LOW);
+#endif
         digitalWrite(Blue_led, LOW);
 
         // mDNS is started from loop() the moment it sees
@@ -476,9 +482,11 @@ void configureWiFi()
     Serial.println();
     Serial.println("WiFi Connection Failed");
 
+#if !DRIQON_IS_4_NODE
     digitalWrite(red_led, HIGH);
     delay(500);
     digitalWrite(red_led, LOW);
+#endif
 
     /*
       We do NOT delete the credentials here.

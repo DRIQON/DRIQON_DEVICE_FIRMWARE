@@ -12,16 +12,66 @@
 void applyRelayState()
 {
 #if !DRIQON_IS_MOTION_SENSOR && !DRIQON_IS_PIXELS_LIGHT
+#if DRIQON_IS_4_NODE
+    digitalWrite(relay, relayStates[0] ? HIGH : LOW);
+    digitalWrite(relay2, relayStates[1] ? HIGH : LOW);
+    digitalWrite(relay3, relayStates[2] ? HIGH : LOW);
+    digitalWrite(relay4, relayStates[3] ? HIGH : LOW);
+#else
     digitalWrite(relay, relayState ? HIGH : LOW);
 #endif
+#endif
 }
+
+#if DRIQON_IS_4_NODE
+void updateRelayAggregateState()
+{
+    relayState = relayStates[0] && relayStates[1] && relayStates[2] && relayStates[3];
+}
+
+void setFourNodeRelay(uint8_t relayNumber, bool on)
+{
+    if (relayNumber < 1 || relayNumber > 4) return;
+    relayStates[relayNumber - 1] = on;
+    updateRelayAggregateState();
+    applyRelayState();
+    saveRelayState();
+    publishRelayState();
+}
+
+bool handleFourNodeCommand(JsonDocument& doc)
+{
+    String command = doc["command"] | "";
+    command.toUpperCase();
+    if (command != "SET_RELAY") return false;
+
+    uint8_t relayNumber = doc["relay"] | 0;
+    String state = doc["state"] | "";
+    state.toUpperCase();
+    if (relayNumber < 1 || relayNumber > 4 || (state != "ON" && state != "OFF"))
+    {
+        Serial.println("4-node relay command rejected: expected relay 1-4 and state ON/OFF");
+        return true;
+    }
+
+    setFourNodeRelay(relayNumber, state == "ON");
+    return true;
+}
+#endif
 
 
 void saveRelayState()
 {
 #if !DRIQON_IS_MOTION_SENSOR && !DRIQON_IS_PIXELS_LIGHT
     preferences.begin("wifi", false);
+#if DRIQON_IS_4_NODE
+    preferences.putBool("relay1_state", relayStates[0]);
+    preferences.putBool("relay2_state", relayStates[1]);
+    preferences.putBool("relay3_state", relayStates[2]);
+    preferences.putBool("relay4_state", relayStates[3]);
+#else
     preferences.putBool("relay_state", relayState);
+#endif
     preferences.end();
 #endif
 }
@@ -39,17 +89,32 @@ void publishRelayState()
     Serial.println(stateTopic);
 
     Serial.print("State value: ");
+#if DRIQON_IS_4_NODE
+    Serial.println("per-relay JSON");
+#else
     Serial.println(relayState ? "ON" : "OFF");
+#endif
 
     if (mqttClientObj.connected())
     {
         Serial.println("Calling client.publish()...");
 
+#if DRIQON_IS_4_NODE
+        JsonDocument stateDoc;
+        stateDoc["relay1"] = relayStates[0] ? "ON" : "OFF";
+        stateDoc["relay2"] = relayStates[1] ? "ON" : "OFF";
+        stateDoc["relay3"] = relayStates[2] ? "ON" : "OFF";
+        stateDoc["relay4"] = relayStates[3] ? "ON" : "OFF";
+        String statePayload;
+        serializeJson(stateDoc, statePayload);
+        bool published = mqttClientObj.publish(stateTopic.c_str(), statePayload.c_str(), true);
+#else
         bool published = mqttClientObj.publish(
             stateTopic.c_str(),
             relayState ? "ON" : "OFF",
             true
         );
+#endif
 
         Serial.print("State publish: ");
         Serial.println(published ? "SUCCESS" : "FAILED");
@@ -71,7 +136,13 @@ void publishRelayState()
 void toggleRelay()
 {
 #if !DRIQON_IS_MOTION_SENSOR && !DRIQON_IS_PIXELS_LIGHT
+#if DRIQON_IS_4_NODE
+    bool nextState = !relayState;
+    for (uint8_t i = 0; i < 4; i++) relayStates[i] = nextState;
+    relayState = nextState;
+#else
     relayState = !relayState;
+#endif
 
     applyRelayState();
     saveRelayState();
