@@ -162,6 +162,15 @@ const unsigned long MQTT_BOOTSTRAP_INTERVAL = 10000;
 unsigned long lastMQTTBootstrapAttempt = 0;
 unsigned int mqttConnectFailures = 0;
 
+// Authentication recovery is limited to three backend requests per
+// sequence, with a cooldown between requests. A successful MQTT login
+// resets the sequence.
+const unsigned long MQTT_CREDENTIAL_RECOVERY_COOLDOWN = 60000;
+const unsigned int MQTT_CREDENTIAL_RECOVERY_MAX_ATTEMPTS = 3;
+unsigned long lastMQTTCredentialRecoveryAttempt = 0;
+unsigned int mqttCredentialRecoveryAttempts = 0;
+bool mqttCredentialRecoveryPending = false;
+
 // FIX (2026-09-23): grace period after WiFi connects during
 // provisioning, before the device starts calling the MQTT
 // credential bootstrap endpoint. Gives the mobile app time to

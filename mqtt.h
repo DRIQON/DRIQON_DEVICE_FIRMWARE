@@ -71,17 +71,20 @@ bool bootstrapMQTTCredential()
     Serial.print("MAC Address: ");
     Serial.println(macAddress);
 
-    BearSSL::WiFiClientSecure secureClient;
+    if (!timeSynced)
+    {
+        timeSynced = syncTime();
+        if (!timeSynced)
+        {
+            Serial.println("MQTT credential bootstrap deferred: NTP time is not ready");
+            return false;
+        }
+    }
 
-    // NOTE:
-    // The HTTPS API must be protected by certificate validation in production.
-    // If your API uses the same trusted CA as the certificate in certificate.h,
-    // use setTrustAnchors() here. Otherwise add the API CA separately.
-    //
-    // The existing firmware used setInsecure() here. This is kept temporarily
-    // so the MQTT provisioning change does not depend on a second CA file.
-    // The MQTT connection itself remains certificate-validated.
-    secureClient.setInsecure();
+    BearSSL::WiFiClientSecure secureClient;
+    BearSSL::X509List apiCaCertList(api_ca_cert);
+    secureClient.setTrustAnchors(&apiCaCertList);
+    secureClient.setX509Time(time(nullptr));
 
     // FIX (2026-09-23): 1024 bytes is too small to buffer a real-world
     // TLS Certificate handshake record from api.driqon.in (leaf + any
@@ -213,34 +216,43 @@ bool bootstrapMQTTCredential()
         return false;
     }
 
-    // Use the canonical values returned by the backend.
-    // Do not reconstruct topics locally from ownerUid/deviceID.
-    mqttHost = returnedHost;
-    mqttPort = returnedPort;
+    // Persist the complete validated response before changing active
+    // in-memory settings. A failed commit leaves prior credentials usable.
+    if (!preferences.begin("wifi", false))
+    {
+        Serial.println("MQTT credentials not replaced: preferences storage unavailable");
+        http.end();
+        return false;
+    }
 
-    mqttUsername = returnedUsername;
-    mqttPassword = returnedPassword;
-    // mqttPassword = "1234";
-
-    cmdTopic = returnedCmdTopic;
-    stateTopic = returnedStateTopic;
-    statusTopic = returnedStatusTopic;
-
-    preferences.begin("wifi", false);
-
-    preferences.putString("mqttUsername", mqttUsername);
-    preferences.putString("mqttPassword", mqttPassword);
-    preferences.putString("mqttHost", mqttHost);
-    preferences.putString("mqttPort", String(mqttPort));
+    preferences.putString("mqttUsername", returnedUsername);
+    preferences.putString("mqttPassword", returnedPassword);
+    preferences.putString("mqttHost", returnedHost);
+    preferences.putString("mqttPort", String(returnedPort));
     if (returnedOwnerUID.length() > 0)
         preferences.putString("ownerUid", returnedOwnerUID);
-    preferences.putString("cmdTopic", cmdTopic);
-    preferences.putString("stateTopic", stateTopic);
-    preferences.putString("statusTopic", statusTopic);
+    preferences.putString("cmdTopic", returnedCmdTopic);
+    preferences.putString("stateTopic", returnedStateTopic);
+    preferences.putString("statusTopic", returnedStatusTopic);
 
     preferences.remove("provisioningClaim");
 
-    preferences.end();
+    if (!preferences.end())
+    {
+        Serial.println("MQTT credentials not replaced: preferences commit failed");
+        http.end();
+        return false;
+    }
+
+    // Use the canonical values returned by the backend. Do not
+    // reconstruct topics locally from ownerUid/deviceID.
+    mqttHost = returnedHost;
+    mqttPort = returnedPort;
+    mqttUsername = returnedUsername;
+    mqttPassword = returnedPassword;
+    cmdTopic = returnedCmdTopic;
+    stateTopic = returnedStateTopic;
+    statusTopic = returnedStatusTopic;
 
     provisioningClaim = "";
 
@@ -267,6 +279,47 @@ bool bootstrapMQTTCredential()
     http.end();
 
     return true;
+}
+
+void serviceMQTTCredentialRecovery()
+{
+    if (!mqttCredentialRecoveryPending || otaInProgress ||
+        WiFi.status() != WL_CONNECTED)
+    {
+        return;
+    }
+
+    unsigned long now = millis();
+    if (mqttCredentialRecoveryAttempts > 0 &&
+        now - lastMQTTCredentialRecoveryAttempt <
+            MQTT_CREDENTIAL_RECOVERY_COOLDOWN)
+    {
+        return;
+    }
+
+    if (mqttCredentialRecoveryAttempts >= MQTT_CREDENTIAL_RECOVERY_MAX_ATTEMPTS)
+    {
+        mqttCredentialRecoveryPending = false;
+        Serial.println("MQTT credential recovery stopped after bounded retries");
+        return;
+    }
+
+    lastMQTTCredentialRecoveryAttempt = now;
+    mqttCredentialRecoveryAttempts++;
+    Serial.print("Requesting MQTT credentials after explicit broker auth rejection (attempt ");
+    Serial.print(mqttCredentialRecoveryAttempts);
+    Serial.println(")");
+
+    if (bootstrapMQTTCredential())
+    {
+        mqttCredentialRecoveryPending = false;
+        Serial.println("MQTT credential recovery response persisted; reconnect will verify it");
+    }
+    else if (mqttCredentialRecoveryAttempts >= MQTT_CREDENTIAL_RECOVERY_MAX_ATTEMPTS)
+    {
+        mqttCredentialRecoveryPending = false;
+        Serial.println("MQTT credential recovery exhausted; stored credentials retained");
+    }
 }
 
 // ============================================================
@@ -551,7 +604,8 @@ void reconnectMQTT()
       MQTT reconnect remains completely non-blocking.
     */
 
-    if (otaInProgress || WiFi.status() != WL_CONNECTED)
+    if (otaInProgress || WiFi.status() != WL_CONNECTED ||
+        mqttCredentialRecoveryPending)
     {
         return;
     }
@@ -716,6 +770,8 @@ void reconnectMQTT()
     if (connected)
     {
         mqttConnectFailures = 0;
+        mqttCredentialRecoveryAttempts = 0;
+        mqttCredentialRecoveryPending = false;
 
         Serial.println();
         Serial.println("==============================");
@@ -802,6 +858,18 @@ void reconnectMQTT()
     else
     {
         mqttConnectFailures++;
+        int mqttState = mqttClientObj.state();
+
+        // PubSubClient 2.8 maps CONNACK return codes directly to state:
+        // 4 = bad username/password, 5 = not authorized. Only these
+        // confirmed broker responses may initiate credential recovery.
+        if ((mqttState == MQTT_CONNECT_BAD_CREDENTIALS ||
+             mqttState == MQTT_CONNECT_UNAUTHORIZED) &&
+            mqttCredentialRecoveryAttempts < MQTT_CREDENTIAL_RECOVERY_MAX_ATTEMPTS)
+        {
+            mqttCredentialRecoveryPending = true;
+            Serial.println("Broker explicitly rejected MQTT authentication; recovery queued");
+        }
 
         Serial.println();
         Serial.println("==============================");
@@ -809,7 +877,7 @@ void reconnectMQTT()
         Serial.println("==============================");
 
         Serial.print("PubSubClient state: ");
-        Serial.println(mqttClientObj.state());
+        Serial.println(mqttState);
 
         // ----------------------------------------------------
         // BearSSL error

@@ -746,6 +746,7 @@ void loop()
 
     if (WiFi.status() == WL_CONNECTED)
     {
+        serviceMQTTCredentialRecovery();
         reconnectMQTT();
     }
 
